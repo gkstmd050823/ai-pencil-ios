@@ -35,6 +35,7 @@ final class MathTypesetter: NSObject, ObservableObject, WKNavigationDelegate {
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
         webView.navigationDelegate = self
+        WebGuard.keep(webView)
         if let folder = Bundle.main.url(forResource: "Web", withExtension: nil) {
             webView.loadFileURL(folder.appendingPathComponent("math.html"), allowingReadAccessTo: folder)
         }

@@ -122,7 +122,9 @@ enum KeyStore {
         do {
             var url = fileURL
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(key.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // (Readable only while the iPad is unlocked: the key is read when a question is asked, never
+            // behind a locked screen.)
+            try Data(key.utf8).write(to: url, options: [.atomic, .completeFileProtection])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)

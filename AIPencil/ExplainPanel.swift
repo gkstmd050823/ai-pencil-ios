@@ -25,6 +25,7 @@ struct ExplainWeb: UIViewRepresentable {
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.navigationDelegate = context.coordinator
+        WebGuard.keep(view)
         context.coordinator.webView = view
         if let folder = Bundle.main.url(forResource: "Web", withExtension: nil) {
             view.loadFileURL(folder.appendingPathComponent("explain.html"), allowingReadAccessTo: folder)
@@ -82,7 +83,10 @@ struct ExplainWeb: UIViewRepresentable {
                 }
                 decisionHandler(.cancel)
             } else {
-                decisionHandler(.allow)
+                // (The panel shows its own page and nothing else: it is not taken anywhere.)
+                let url = navigationAction.request.url
+                let own = url?.isFileURL == true || url?.scheme == "about"
+                decisionHandler(own ? .allow : .cancel)
             }
         }
     }

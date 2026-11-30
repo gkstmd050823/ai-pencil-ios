@@ -31,6 +31,10 @@ on:
         type: boolean
         default: false
 
+# The build reads the repository and nothing more: its token can write nowhere.
+permissions:
+  contents: read
+
 concurrency:
   # (A push does not stop a run that was asked for by hand, the hour of checks: they are apart.)
   group: build-${{ github.ref }}-${{ github.event_name }}

@@ -211,12 +211,21 @@ struct Epub: Codable {
         try? manager.removeItem(at: root)
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
         let base = root.standardizedFileURL.path
+        // (A file made to burst when opened: so many parts, or parts that unfold to so much, that the
+        // iPad's storage would fill. No book is like that.)
+        guard zip.entries.count <= 20_000 else { throw ConvertError.unreadable }
+        var total = 0
         for entry in zip.entries {
             if entry.name.hasSuffix("/") || entry.name.hasPrefix("/") { continue }
             let target = root.appendingPathComponent(entry.name).standardizedFileURL
             // (Nothing is written outside the folder, whatever the file calls its parts.)
             guard target.path.hasPrefix(base + "/") else { continue }
             guard let body = zip.read(entry) else { continue }
+            total += body.count
+            guard total <= 1_500_000_000 else {
+                try? manager.removeItem(at: root)
+                throw ConvertError.unreadable
+            }
             try? manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? body.write(to: target)
         }
@@ -334,6 +343,9 @@ final class WebPages: NSObject, WKNavigationDelegate {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = scripts
         web = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: configuration)
         super.init()
+        // (Nothing is fetched from the network for a file being converted: not a page, and not a picture
+        // or a template the file names on somebody's server either.)
+        WebGuard.keep(web)
         web.navigationDelegate = self
         web.isUserInteractionEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never

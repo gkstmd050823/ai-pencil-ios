@@ -8,6 +8,7 @@ struct AIPencilApp: App {
 
     init() {
         Diagnostics.shared.start()
+        WebGuard.prepare()
     }
 
     var body: some Scene {

@@ -114,6 +114,8 @@ private struct EpubPage: UIViewRepresentable {
         // (A book's own scripts are not run.)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame: .zero, configuration: configuration)
+        // (Nothing is fetched for a book: a picture named on somebody's server stays unfetched.)
+        WebGuard.keep(view)
         view.navigationDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .systemBackground

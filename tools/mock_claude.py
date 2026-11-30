@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="0.0.0.0", help="address to listen on; 127.0.0.1 keeps it to this machine")
+    ap.add_argument("--host", default="127.0.0.1", help="address to listen on; the default keeps it to this machine")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--dump", help="folder to save the images and system prompt of each request")
     ap.add_argument("--delay", type=float, default=0.03, help="seconds between streamed pieces")
