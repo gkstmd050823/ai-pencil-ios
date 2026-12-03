@@ -412,8 +412,12 @@ struct ReaderView: View {
         }
     }
 
-    /// The pages, with the tool bar afloat over them. (Until 0.14.13 the bar had a strip of its own above
-    /// the pages. Now it can cover the top of a page; dragged down by its handle it goes to the bottom.)
+    /// The pages, and the tool bar afloat beside them. (Until 0.14.13 the bar had a strip of its own above
+    /// the pages; from then to 0.23.2 it floated over them, and covered the top of a page that fitted the
+    /// screen, with no way to bring that part out from under it. Since 0.24.0 the pages keep clear of it.)
+    private static let barStripTop: CGFloat = 60
+    private static let barStripLow: CGFloat = 106
+
     private func pages(roomy: Bool) -> some View {
         VStack(spacing: 0) {
             PDFInkView(
@@ -430,6 +434,11 @@ struct ReaderView: View {
                 controller: controller
             )
             .id(reloadToken)
+            // The pages begin where the tool bar ends: the bar floats over a strip of the backdrop, not
+            // over a page, so nothing of a page is ever under it. (At the bottom the strip takes in the
+            // page number under the bar as well.)
+            .padding(.top, toolBarLow ? 0 : Self.barStripTop)
+            .padding(.bottom, toolBarLow ? Self.barStripLow : 0)
             .ignoresSafeArea(.container, edges: .bottom)
             // The settings of the tool in hand, as a card under the tool bar. (Until 0.9.0 this was a
             // popover, a window of its own that sizes itself to what is in it; the app's crashes on an
