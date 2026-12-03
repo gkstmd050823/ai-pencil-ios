@@ -654,7 +654,7 @@ struct ReaderView: View {
         let controller = self.controller
         controller.onBlankTap = {
             // (Not while something else is open over the pages: a tap there is about that.)
-            guard tapFullScreen, session.panel == nil, translator.source == nil, !showingOptions else { return }
+            guard tapFullScreen, session.panel == nil, self.translator.source == nil, !showingOptions else { return }
             withAnimation(.easeInOut(duration: 0.18)) { fullScreen.toggle() }
             Diagnostics.shared.step(fullScreen ? "full screen" : "full screen left")
         }
