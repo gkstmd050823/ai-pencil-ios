@@ -429,9 +429,15 @@ struct ReaderView: View {
 
     /// The pages, and the tool bar afloat beside them. (Until 0.14.13 the bar had a strip of its own above
     /// the pages; from then to 0.23.2 it floated over them, and covered the top of a page that fitted the
-    /// screen, with no way to bring that part out from under it. Since 0.24.0 the pages keep clear of it.)
+    /// screen, with no way to bring that part out from under it. 0.24.0 and 0.25.0 kept the pages clear
+    /// of it altogether. Since 0.26.0 it floats over the pages and the document keeps room for it at its
+    /// top, or at its end, so that scrolled all the way nothing stays covered; only where a screenful is
+    /// turned at a time, and cannot be scrolled clear, does the bar keep a strip of its own.)
     private static let barStripTop: CGFloat = 60
     private static let barStripLow: CGFloat = 106
+
+    /// Where a screenful is turned at a time the bar keeps a strip of its own.
+    private var barStripKept: Bool { layoutMode == .paged || layoutMode == .twoUpPaged }
 
     private func pages(roomy: Bool) -> some View {
         VStack(spacing: 0) {
@@ -446,14 +452,14 @@ struct ReaderView: View {
                 startPage: startPage,
                 marks: marks,
                 activeMark: session.panel?.questionID,
+                barRoom: barStripKept ? .zero : UIEdgeInsets(top: toolBarLow ? 0 : Self.barStripTop, left: 0, bottom: toolBarLow ? Self.barStripLow : 0, right: 0),
                 controller: controller
             )
             .id(reloadToken)
-            // The pages begin where the tool bar ends: the bar floats over a strip of the backdrop, not
-            // over a page, so nothing of a page is ever under it. (At the bottom the strip takes in the
-            // page number under the bar as well.)
-            .padding(.top, toolBarLow || fullScreen ? 0 : Self.barStripTop)
-            .padding(.bottom, toolBarLow && !fullScreen ? Self.barStripLow : 0)
+            // (Turning a screenful at a time: the pages begin where the tool bar ends. At the bottom the
+            // strip takes in the page number under the bar as well.)
+            .padding(.top, barStripKept && !toolBarLow && !fullScreen ? Self.barStripTop : 0)
+            .padding(.bottom, barStripKept && toolBarLow && !fullScreen ? Self.barStripLow : 0)
             .ignoresSafeArea(.container, edges: .bottom)
             // The settings of the tool in hand, as a card under the tool bar. (Until 0.9.0 this was a
             // popover, a window of its own that sizes itself to what is in it; the app's crashes on an

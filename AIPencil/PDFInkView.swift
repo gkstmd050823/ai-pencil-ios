@@ -1178,6 +1178,9 @@ struct PDFInkView: UIViewRepresentable {
     var marks: [Question]
     /// The mark whose explanation is open.
     var activeMark: UUID?
+    /// Room the floating tool bar takes at the top or at the end of the document (nothing where the
+    /// pages are turned one screenful at a time: there the bar has a strip of its own).
+    var barRoom = UIEdgeInsets.zero
     let controller: ReaderController
 
     func makeCoordinator() -> Coordinator {
@@ -1200,6 +1203,7 @@ struct PDFInkView: UIViewRepresentable {
         coordinator.pdfView = view
         coordinator.controller = controller
         controller.coordinator = coordinator
+        coordinator.barRoom = barRoom
         coordinator.apply(layout: layout)
         // The provider has to be in place before the document, or the first pages get no overlay.
         view.pageOverlayViewProvider = coordinator
@@ -1221,6 +1225,7 @@ struct PDFInkView: UIViewRepresentable {
     func updateUIView(_ view: PDFView, context: Context) {
         context.coordinator.apply(choice: choice, fingerDraws: fingerDraws)
         context.coordinator.apply(marks: marks, active: activeMark)
+        context.coordinator.barRoom = barRoom
         context.coordinator.apply(layout: layout)
     }
 
@@ -1239,6 +1244,9 @@ struct PDFInkView: UIViewRepresentable {
         private var marks: [Question] = []
         private var activeMark: UUID?
         private var layout: PageLayoutMode?
+        /// Room kept for the tool bar at the top and the end of what scrolls.
+        var barRoom = UIEdgeInsets.zero
+        private var barRoomGiven = 0
         private var inkScale: CGFloat = 1
         private var watching: [NSObjectProtocol] = []
         /// The words a search found: their page, and where they stand on it in the overlay's frame.
@@ -3189,6 +3197,7 @@ struct PDFInkView: UIViewRepresentable {
             if scrollWatch == nil, let scroll = Self.scrollView(in: view) {
                 scrollWatch = scroll.observe(\.contentOffset) { [weak self] _, _ in self?.scrolled() }
             }
+            keepBarRoom(in: view)
             ticks += 1
             if ticks % 16 == 1 { keepZoomRange(view) }
             if ticks % 16 == 9 {
@@ -3826,6 +3835,32 @@ struct PDFInkView: UIViewRepresentable {
                 scroll.scrollRectToVisible(overlay.convert(rect, to: scroll).insetBy(dx: -16, dy: -28), animated: true)
             } else {
                 view.go(to: page)
+            }
+        }
+
+        /// The pages pass under the floating tool bar; scrolled all the way to the top (or to the end,
+        /// with the bar at the bottom) they come clear of it. PDFKit may put its own insets back when it
+        /// lays the pages out, so this is looked at again with every tick, and how often it had to be
+        /// given is noted.
+        private func keepBarRoom(in view: PDFView) {
+            guard let scroll = Self.scrollView(in: view) else { return }
+            let has = scroll.contentInset
+            let top = barRoom.top
+            let low = barRoom.bottom
+            if abs(has.top - top) < 0.5, abs(has.bottom - low) < 0.5 { return }
+            if scroll.isDragging || scroll.isDecelerating || scroll.isZooming { return }
+            let atTop = scroll.contentOffset.y <= 1 - has.top
+            var inset = has
+            inset.top = top
+            inset.bottom = low
+            scroll.contentInset = inset
+            scroll.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: low, right: 0)
+            if atTop { scroll.contentOffset.y = -top }
+            barRoomGiven += 1
+            if barRoomGiven == 1 || barRoomGiven == 10 || barRoomGiven == 100 {
+                let was = String(format: "%.0f/%.0f", has.top, has.bottom)
+                let now = String(format: "%.0f/%.0f", top, low)
+                DebugLog.write("bar room: top/bottom \(was) -> \(now), given \(barRoomGiven) times, at the top: \(atTop)")
             }
         }
 
