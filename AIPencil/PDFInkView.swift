@@ -995,6 +995,8 @@ final class ReaderController: ObservableObject {
 
     /// Called when the user asks to edit a formula.
     var onEditMath: ((MathItem) -> Void)?
+    /// A finger tapped once on a part of a page with nothing on it to open or let go.
+    var onBlankTap: (() -> Void)?
     /// Called when the user drew a mark with the AI pen: the page, and the mark in the overlay's frame.
     var onMark: ((Int, [CGPoint]) -> Void)?
     /// Called when the user touched a mark to read its explanation again.
@@ -3800,7 +3802,13 @@ struct PDFInkView: UIViewRepresentable {
             }
             if let hit = mark(at: gesture.location(in: overlay), page: overlay.canvas.pageIndex) {
                 controller?.onOpenMark?(hit.id)
+                return
             }
+            // (A tap that let go of a formula, or lands on one, is not a tap on nothing.)
+            if heldMath != nil || CACurrentMediaTime() - letGoAt < 0.5 { return }
+            let point = gesture.location(in: overlay)
+            if overlay.mathViews.contains(where: { $0.frame.contains(point) }) { return }
+            controller?.onBlankTap?()
         }
 
         /// Scrolls just far enough for [rect] of a page's overlay to be seen. Used when the explanation
@@ -3895,6 +3903,8 @@ struct PDFInkView: UIViewRepresentable {
         /// The formula that is held now, if one is: see MathView.held.
         private weak var heldMath: MathView?
         private weak var letGoSheet: LetGoSheet?
+        /// When a formula was last let go.
+        private var letGoAt: CFTimeInterval = 0
 
         private func hold(_ view: MathView) {
             if heldMath !== view { dropMath() }
@@ -3919,6 +3929,7 @@ struct PDFInkView: UIViewRepresentable {
             letGoSheet = nil
             guard let view = heldMath else { return }
             heldMath = nil
+            letGoAt = CACurrentMediaTime()
             view.held = false
             (view.superview as? PageOverlay)?.add(view)
         }

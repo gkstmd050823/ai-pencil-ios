@@ -31,6 +31,10 @@ struct ReaderView: View {
     var lead = AnyView(EmptyView())
     /// The tool bar floats over the pages, at their top or (dragged down by its handle) at their bottom.
     @AppStorage("toolBarLow") private var toolBarLow = false
+    /// A finger tapped once on a blank part of a page goes in and out of full screen.
+    @AppStorage("tapFullScreen") private var tapFullScreen = true
+    /// Full screen: the tabs, the buttons and the tools are put away and only the document shows.
+    @State private var fullScreen = false
     @State private var barDrag: CGFloat = 0
     @EnvironmentObject private var library: Library
     @Environment(\.colorScheme) private var scheme
@@ -111,7 +115,7 @@ struct ReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-        topBar
+        if !fullScreen { topBar }
         GeometryReader { geometry in
             // On a wide screen the explanation stands beside the pages; otherwise it lies below them.
             // ("-demoWide YES" lets the build server, whose simulator stands upright, see the wide form.)
@@ -136,6 +140,12 @@ struct ReaderView: View {
         .navigationTitle(doc.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .statusBarHidden(fullScreen)
+        .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
+        // (An explanation that opens is to be read: it brings everything back.)
+        .onChange(of: session.panel != nil) { _, open in
+            if open { fullScreen = false }
+        }
         .sheet(item: $mathDraft) { draft in
             MathEditorView(
                 initial: draft.editing?.latex ?? draft.preset,
@@ -403,6 +413,11 @@ struct ReaderView: View {
             }
             Divider()
             Button {
+                fullScreen = true
+            } label: {
+                Label("전체 화면", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+            Button {
                 showingSettings = true
             } label: {
                 Label("설정", systemImage: "gearshape")
@@ -437,17 +452,36 @@ struct ReaderView: View {
             // The pages begin where the tool bar ends: the bar floats over a strip of the backdrop, not
             // over a page, so nothing of a page is ever under it. (At the bottom the strip takes in the
             // page number under the bar as well.)
-            .padding(.top, toolBarLow ? 0 : Self.barStripTop)
-            .padding(.bottom, toolBarLow ? Self.barStripLow : 0)
+            .padding(.top, toolBarLow || fullScreen ? 0 : Self.barStripTop)
+            .padding(.bottom, toolBarLow && !fullScreen ? Self.barStripLow : 0)
             .ignoresSafeArea(.container, edges: .bottom)
             // The settings of the tool in hand, as a card under the tool bar. (Until 0.9.0 this was a
             // popover, a window of its own that sizes itself to what is in it; the app's crashes on an
             // iPad came when the pen was touched to open it.) A touch anywhere else puts it away.
             .overlay(alignment: toolBarLow ? .bottom : .top) {
+                if !fullScreen {
                 floatingBar(roomy: roomy)
                     .offset(y: barDrag)
                     .padding(.top, toolBarLow ? 0 : 10)
                     .padding(.bottom, toolBarLow ? 54 : 0)
+                }
+            }
+            // Where fingers write, a tap writes: a small handle at the top is the way out of full screen.
+            .overlay(alignment: .top) {
+                if fullScreen, fingerDraws, !readOnly {
+                    Button {
+                        fullScreen = false
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.45), in: Capsule())
+                    }
+                    .padding(.top, 6)
+                    .accessibilityLabel("전체 화면 끝내기")
+                }
             }
             .overlay(alignment: toolBarLow ? .bottom : .top) {
                 if showingOptions, !readOnly {
@@ -485,7 +519,7 @@ struct ReaderView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if controller.pageCount > 1 {
+                if controller.pageCount > 1, !fullScreen {
                     Button {
                         openNavigator(.pages)
                     } label: {
@@ -618,6 +652,12 @@ struct ReaderView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { placeKept = true }
         let session = self.session
         let controller = self.controller
+        controller.onBlankTap = {
+            // (Not while something else is open over the pages: a tap there is about that.)
+            guard tapFullScreen, session.panel == nil, translator.source == nil, !showingOptions else { return }
+            withAnimation(.easeInOut(duration: 0.18)) { fullScreen.toggle() }
+            Diagnostics.shared.step(fullScreen ? "full screen" : "full screen left")
+        }
         controller.onEditMath = { item in
             mathDraft = MathDraft(editing: item)
         }

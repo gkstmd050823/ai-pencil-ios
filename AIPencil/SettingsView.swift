@@ -33,6 +33,7 @@ struct SettingsView: View {
     @AppStorage("pageLayout") private var layoutMode = PageLayoutMode.vertical
     @AppStorage("darkPaper") private var darkPaper = true
     @AppStorage("gpuInk") private var gpuInk = true
+    @AppStorage("tapFullScreen") private var tapFullScreen = true
     @AppStorage("gpuLive") private var gpuLive = true
     @State private var diagnosticsCopied = false
     @State private var diagnosticsCleared = 0
@@ -179,6 +180,7 @@ struct SettingsView: View {
     private var writingSection: some View {
         Section {
             Toggle("손가락으로도 필기", isOn: $fingerDraws)
+            Toggle("빈 곳을 탭하면 전체 화면", isOn: $tapFullScreen)
             // (The pictures of the handwriting are made by the graphics processor; off, by the processor as before.)
             Toggle("GPU로 필기 그리기", isOn: $gpuInk)
             // (The line being written and the lines just written too; off, they are drawn as before 0.18.0.)
