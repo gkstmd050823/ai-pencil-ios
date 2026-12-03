@@ -1178,8 +1178,7 @@ struct PDFInkView: UIViewRepresentable {
     var marks: [Question]
     /// The mark whose explanation is open.
     var activeMark: UUID?
-    /// Room the floating tool bar takes at the top or at the end of the document (nothing where the
-    /// pages are turned one screenful at a time: there the bar has a strip of its own).
+    /// Room the floating tool bar takes at the top or at the end of what scrolls.
     var barRoom = UIEdgeInsets.zero
     let controller: ReaderController
 
@@ -1246,7 +1245,15 @@ struct PDFInkView: UIViewRepresentable {
         private var layout: PageLayoutMode?
         /// Room kept for the tool bar at the top and the end of what scrolls.
         var barRoom = UIEdgeInsets.zero
-        private var barRoomGiven = 0
+        /// What each scroll view of pages was last given: the whole inset, and the bar's part of it.
+        private final class RoomGiven {
+            var top: CGFloat = 0
+            var roomTop: CGFloat = 0
+            var low: CGFloat = 0
+            var roomLow: CGFloat = 0
+            var times = 0
+        }
+        private let roomGiven = NSMapTable<UIScrollView, RoomGiven>.weakToStrongObjects()
         private var inkScale: CGFloat = 1
         private var watching: [NSObjectProtocol] = []
         /// The words a search found: their page, and where they stand on it in the overlay's frame.
@@ -3839,14 +3846,34 @@ struct PDFInkView: UIViewRepresentable {
         }
 
         /// The pages pass under the floating tool bar; scrolled all the way to the top (or to the end,
-        /// with the bar at the bottom) they come clear of it. PDFKit may put its own insets back when it
-        /// lays the pages out, so this is looked at again with every tick, and how often it had to be
-        /// given is noted.
+        /// with the bar at the bottom) they come clear of it. Turning a page at a time, PDFKit keeps
+        /// each page in a scroll view of its own, so the room is given to the scroll view of every page
+        /// laid out. PDFKit may keep insets of its own there and may put them back; what it has is kept
+        /// and the room added to it, this is looked at again with every tick, and it is noted how often
+        /// the room had to be given.
         private func keepBarRoom(in view: PDFView) {
-            guard let scroll = Self.scrollView(in: view) else { return }
+            var seen: [UIScrollView] = []
+            for overlay in overlays.values {
+                var up = overlay.superview
+                while let next = up, next !== view {
+                    if let scroll = next as? UIScrollView, !(next is PKCanvasView) {
+                        if !seen.contains(where: { $0 === scroll }) { seen.append(scroll) }
+                        break
+                    }
+                    up = next.superview
+                }
+            }
+            for scroll in seen { giveBarRoom(to: scroll) }
+        }
+
+        private func giveBarRoom(to scroll: UIScrollView) {
             let has = scroll.contentInset
-            let top = barRoom.top
-            let low = barRoom.bottom
+            let given = roomGiven.object(forKey: scroll) ?? RoomGiven()
+            // (What is there is ours if it is what was given last; otherwise PDFKit has set its own.)
+            let ownTop = abs(has.top - given.top) < 0.5 ? has.top - given.roomTop : has.top
+            let ownLow = abs(has.bottom - given.low) < 0.5 ? has.bottom - given.roomLow : has.bottom
+            let top = ownTop + barRoom.top
+            let low = ownLow + barRoom.bottom
             if abs(has.top - top) < 0.5, abs(has.bottom - low) < 0.5 { return }
             if scroll.isDragging || scroll.isDecelerating || scroll.isZooming { return }
             let atTop = scroll.contentOffset.y <= 1 - has.top
@@ -3854,13 +3881,18 @@ struct PDFInkView: UIViewRepresentable {
             inset.top = top
             inset.bottom = low
             scroll.contentInset = inset
-            scroll.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: low, right: 0)
+            scroll.verticalScrollIndicatorInsets = UIEdgeInsets(top: barRoom.top, left: 0, bottom: barRoom.bottom, right: 0)
             if atTop { scroll.contentOffset.y = -top }
-            barRoomGiven += 1
-            if barRoomGiven == 1 || barRoomGiven == 10 || barRoomGiven == 100 {
+            given.top = top
+            given.roomTop = barRoom.top
+            given.low = low
+            given.roomLow = barRoom.bottom
+            given.times += 1
+            roomGiven.setObject(given, forKey: scroll)
+            if given.times == 1 || given.times == 10 || given.times == 100 {
                 let was = String(format: "%.0f/%.0f", has.top, has.bottom)
                 let now = String(format: "%.0f/%.0f", top, low)
-                DebugLog.write("bar room: top/bottom \(was) -> \(now), given \(barRoomGiven) times, at the top: \(atTop)")
+                DebugLog.write("bar room: a \(type(of: scroll)) top/bottom \(was) -> \(now), given \(given.times) times, at the top: \(atTop)")
             }
         }
 
