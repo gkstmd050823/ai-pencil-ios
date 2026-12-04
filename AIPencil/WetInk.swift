@@ -595,8 +595,8 @@ final class WetInk: UIView {
     static var wantsFast: Bool {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-noGPU") || arguments.contains("-noGPULive") { return false }
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: "gpuLive") == nil ? true : defaults.bool(forKey: "gpuLive")
+        // (A switch in the settings until 0.26.1; always on since.)
+        return true
     }
 
     /// Set while the lines on show are the graphics processor's. It changes only while nothing is on show.

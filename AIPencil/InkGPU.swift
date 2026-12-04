@@ -34,8 +34,8 @@ final class InkGPU {
     /// Whether the pictures are to be made here (설정 → "GPU로 필기 그리기"; on unless switched off).
     static var wanted: Bool {
         if ProcessInfo.processInfo.arguments.contains("-noGPU") { return false }
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: "gpuInk") == nil ? true : defaults.bool(forKey: "gpuInk")
+        // (A switch in the settings until 0.26.1; always on since.)
+        return true
     }
 
     private let device: MTLDevice

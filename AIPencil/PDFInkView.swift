@@ -43,6 +43,18 @@ final class PageCanvas: PKCanvasView {
     func catchUp() {
         if behind { take(ink) }
     }
+
+    /// With the lasso in hand a touch on a formula is the formula's: it goes through the canvas to
+    /// the formula under it, which is then dragged, or held still on to be changed.
+    var formulasTake = false
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if formulasTake, let overlay = superview as? PageOverlay {
+            let there = convert(point, to: overlay)
+            if overlay.mathViews.contains(where: { $0.frame.contains(there) }) { return nil }
+        }
+        return super.hitTest(point, with: event)
+    }
 }
 
 /// The drag that draws a shape: it begins the moment the page is touched, and remembers where.
@@ -1440,7 +1452,7 @@ struct PDFInkView: UIViewRepresentable {
             canvas.tool = choice.pencilKitTool
             canvas.drawingPolicy = fingerDraws ? .anyInput : .pencilOnly
             // The canvas takes touches only for the tools that work on it (the lasso, the eraser for part
-            // of a line, the pencil). With the formula tool touches reach the formulas under it; with
+            // of a line, the pencil). With the lasso touches on a formula reach the formula under it; with
             // every other tool they reach the surface the app's own tools work on.
             let onSurface = choice.tool == .shape || choice.ownEraser || choice.ownPen
             canvas.isUserInteractionEnabled = choice.needsCanvas
@@ -1448,8 +1460,9 @@ struct PDFInkView: UIViewRepresentable {
             overlay.shapeDrag?.isEnabled = choice.tool == .shape
             overlay.rubDrag?.isEnabled = choice.ownEraser
             overlay.penDrag?.isEnabled = choice.ownPen
-            // (With the formula tool a formula takes its touches itself; fingers that write, write.)
-            overlay.mathPress?.isEnabled = !fingerDraws && choice.tool != .formula
+            // (With the lasso a formula takes its touches itself; fingers that write, write.)
+            canvas.formulasTake = choice.tool == .lasso
+            overlay.mathPress?.isEnabled = !fingerDraws && choice.tool != .lasso
             // A tool that works on the canvas has the canvas show; any other, the app's pictures.
             settleInk(overlay)
             let pencil = NSNumber(value: UITouch.TouchType.pencil.rawValue)

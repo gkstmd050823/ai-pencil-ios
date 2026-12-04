@@ -270,18 +270,6 @@ struct ReaderView: View {
                 barButton("text.bubble", "질문 목록") {
                     showingQuestions = true
                 }
-                barButton(readOnly ? "eye.fill" : "eye", readOnly ? "읽기 전용 끄기" : "읽기 전용") {
-                    readOnly.toggle()
-                    Diagnostics.shared.step(readOnly ? "reading only" : "reading and writing")
-                }
-                if !readOnly {
-                    barButton("sum", "수식 넣기") {
-                        mathDraft = MathDraft()
-                    }
-                    barButton(fingerDraws ? "hand.draw.fill" : "hand.draw", fingerDraws ? "손가락 필기 끄기" : "손가락 필기 켜기") {
-                        fingerDraws.toggle()
-                    }
-                }
                 barButton("magnifyingglass", "문서 안에서 찾기") {
                     openNavigator(.search)
                 }
@@ -318,7 +306,7 @@ struct ReaderView: View {
             HStack(spacing: 10) {
                 Image(systemName: "eye")
                     .foregroundStyle(Color(uiColor: InkChoice.markColor))
-                Text("읽기 전용 · 손가락은 넘기기만, 펜으로 동그라미를 치면 설명해 줘요")
+                Text("읽기 전용")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -336,9 +324,9 @@ struct ReaderView: View {
         } else {
             ToolBar(
                 choice: $choice, showingOptions: $showingOptions, darkPaper: showsDark, roomy: roomy,
-                canUndo: controller.canUndo, canRedo: controller.canRedo, questions: answered,
+                canUndo: controller.canUndo, canRedo: controller.canRedo,
                 onPick: pick, onUndo: controller.undo, onRedo: controller.redo,
-                onQuestions: { showingQuestions = true }, onClearPage: controller.clearPage,
+                onClearPage: controller.clearPage,
                 onGrip: { moved in barDrag = moved },
                 onGripEnd: { moved in
                     // Dragged far enough down, it goes to the bottom of the pages; far enough up, back.
@@ -353,14 +341,37 @@ struct ReaderView: View {
         }
     }
 
+    /// Reading only, as the menu switches it.
+    private var readOnlySwitch: Binding<Bool> {
+        Binding(
+            get: { readOnly },
+            set: { on in
+                readOnly = on
+                Diagnostics.shared.step(on ? "reading only" : "reading and writing")
+            }
+        )
+    }
+
     private var menu: some View {
         Menu {
-            Picker("보기 방식", selection: $layoutMode) {
-                ForEach(PageLayoutMode.allCases) { mode in
-                    Label(mode.label, systemImage: mode.symbol).tag(mode)
+            Menu {
+                Picker("보기 방식", selection: $layoutMode) {
+                    ForEach(PageLayoutMode.allCases) { mode in
+                        Label(mode.label, systemImage: mode.symbol).tag(mode)
+                    }
                 }
+                Divider()
+                Toggle(isOn: $showAiMarks) {
+                    Label("AI 표시 보이기", systemImage: "pencil.tip.crop.circle")
+                }
+                Button {
+                    fullScreen = true
+                } label: {
+                    Label("전체 화면", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+            } label: {
+                Label("보기", systemImage: "rectangle.on.rectangle")
             }
-            Divider()
             Button {
                 openNavigator(.pages)
             } label: {
@@ -372,16 +383,36 @@ struct ReaderView: View {
                 Label(marked ? "책갈피 지우기" : "이 쪽에 책갈피", systemImage: marked ? "bookmark.slash" : "bookmark")
             }
             Menu {
-                ForEach(PaperKind.allCases) { kind in
-                    Button(kind.label) { addPage(kind) }
+                Section("이 쪽 뒤에") {
+                    ForEach(PaperKind.allCases) { kind in
+                        Button(kind.label) { addPage(kind) }
+                    }
+                }
+                Button {
+                    pickingPages = true
+                } label: {
+                    Label("파일 가져오기", systemImage: "arrow.down.doc")
+                }
+                if !readOnly {
+                    Button {
+                        mathDraft = MathDraft()
+                    } label: {
+                        Label("수식", systemImage: "sum")
+                    }
                 }
             } label: {
-                Label("이 쪽 뒤에 쪽 추가", systemImage: "doc.badge.plus")
+                Label("추가", systemImage: "plus")
             }
-            Button {
-                pickingPages = true
+            Menu {
+                Button("문서 전체") {
+                    export(toDocuments: false)
+                }
+                Button("쪽을 골라서") {
+                    pagesText = ""
+                    askingPages = true
+                }
             } label: {
-                Label("파일 가져오기", systemImage: "arrow.down.doc")
+                Label("PDF로 내보내기", systemImage: "square.and.arrow.up")
             }
             // (A document made of an EPUB: the book itself, to read with the words flowing.)
             if FileManager.default.fileExists(atPath: library.bookFolder(for: doc.id).path) {
@@ -391,32 +422,14 @@ struct ReaderView: View {
                     Label("EPUB 원본 보기", systemImage: "book")
                 }
             }
-            Button {
-                export(toDocuments: false)
-            } label: {
-                Label("PDF로 내보내기", systemImage: "square.and.arrow.up")
+            Divider()
+            Toggle(isOn: readOnlySwitch) {
+                Label("읽기 전용", systemImage: "eye")
             }
-            Button {
-                pagesText = ""
-                askingPages = true
-            } label: {
-                Label("쪽을 골라 PDF로 내보내기", systemImage: "doc.on.doc")
+            Toggle(isOn: $fingerDraws) {
+                Label("손가락 필기", systemImage: "hand.draw")
             }
             Divider()
-            Toggle(isOn: $showAiMarks) {
-                Label("AI 표시 보이기", systemImage: "pencil.tip.crop.circle")
-            }
-            Button {
-                showingQuestions = true
-            } label: {
-                Label("질문 목록", systemImage: "list.bullet")
-            }
-            Divider()
-            Button {
-                fullScreen = true
-            } label: {
-                Label("전체 화면", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
             Button {
                 showingSettings = true
             } label: {
@@ -949,12 +962,9 @@ private struct ToolBar: View {
     var roomy: Bool
     var canUndo: Bool
     var canRedo: Bool
-    /// How many questions the document has, shown beside the AI pen.
-    var questions: Int
     var onPick: (InkTool) -> Void
     var onUndo: () -> Void
     var onRedo: () -> Void
-    var onQuestions: () -> Void
     var onClearPage: () -> Void
     /// The handle at the bar's left end is being dragged this far down (up, when less than nought), and
     /// has been let go there.
@@ -962,14 +972,14 @@ private struct ToolBar: View {
     var onGripEnd: (CGFloat) -> Void = { _ in }
 
     /// The width kept for the tool's own part.
-    private static let room: CGFloat = 268
+    private static let room: CGFloat = 232
 
     private func tint(_ tool: InkTool) -> Color {
         tool == .ai ? Color(uiColor: InkChoice.markColor) : Color.accentColor
     }
 
     private var hasOptions: Bool {
-        choice.tool == .pen || choice.tool == .highlighter || choice.tool == .eraser || choice.tool == .shape
+        choice.tool != .lasso
     }
 
     /// A colour as it will look on the paper.
@@ -1111,31 +1121,10 @@ private struct ToolBar: View {
                     eraserSize(size)
                 }
                 Spacer(minLength: 0)
-                more(current: nil)
             }
-        case .ai:
-            HStack(spacing: 4) {
-                hint("모르는 곳에 동그라미를 쳐요")
-                Button(action: onQuestions) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.bubble")
-                        Text("\(questions)")
-                            .monospacedDigit()
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .foregroundStyle(tint(.ai))
-                    .background(tint(.ai).opacity(0.14), in: Capsule())
-                }
-                .accessibilityLabel("질문 목록, \(questions)개")
-                Spacer(minLength: 0)
-                more(current: nil)
-            }
-        case .lasso:
-            hint("둘러서 고른 뒤 끌어 옮겨요")
-        case .formula:
-            hint("수식을 끌어 옮기고, 길게 눌러 고쳐요")
+        case .ai, .lasso:
+            // (Nothing of their own: the AI pen's one switch is behind another touch of it.)
+            Color.clear
         }
     }
 
@@ -1193,12 +1182,20 @@ private struct ToolBar: View {
         .accessibilityLabel("지우개 크기 \(Int(size))")
     }
 
-    /// The first colours of a palette, and a way to the rest.
+    /// The first colours of a palette; the one in use, touched again, opens the rest.
     private func quick(_ palette: [UInt32], count: Int, selected: UInt32, pick: @escaping (UInt32) -> Void) -> some View {
-        HStack(spacing: 0) {
-            ForEach(palette.prefix(count), id: \.self) { rgb in
+        // The colour in use is always among them: one that is not of the first few takes the last place.
+        var beside = Array(palette.prefix(count))
+        if !beside.contains(selected), !beside.isEmpty { beside[beside.count - 1] = selected }
+        return HStack(spacing: 0) {
+            ForEach(beside, id: \.self) { rgb in
                 Button {
-                    pick(rgb)
+                    // (The one in use, touched again, opens the rest.)
+                    if rgb == selected {
+                        showingOptions = true
+                    } else {
+                        pick(rgb)
+                    }
                 } label: {
                     Swatch(color: shown(rgb), selected: rgb == selected)
                         .frame(width: 30, height: 36)
@@ -1206,28 +1203,9 @@ private struct ToolBar: View {
                 .accessibilityLabel("색 \((palette.firstIndex(of: rgb) ?? 0) + 1)")
             }
             Spacer(minLength: 0)
-            more(current: palette.prefix(count).contains(selected) ? nil : selected)
         }
     }
 
-    /// Opens the tool's settings. It wears the colour in use when that is not one of those beside it.
-    private func more(current: UInt32?) -> some View {
-        Button {
-            showingOptions = true
-        } label: {
-            ZStack {
-                if let current {
-                    Swatch(color: shown(current), selected: true)
-                } else {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Color.primary.opacity(0.62))
-                }
-            }
-            .frame(width: 34, height: 36)
-        }
-        .accessibilityLabel("도구 설정 더 보기")
-    }
 }
 
 /// A round colour to pick.
@@ -1283,11 +1261,6 @@ private struct ToolOptions: View {
     var darkPaper: Bool
     var onClearPage: () -> Void
 
-    private var eraserHint: String {
-        if choice.eraserHighlighterOnly { return "형광펜으로 그은 선만 통째로 지우고, 펜으로 쓴 것은 그대로 둬요." }
-        return choice.eraserKind == .stroke ? "원에 닿은 획을 통째로 지워요." : "원이 지나간 자리만 지워요."
-    }
-
     private func shown(_ rgb: UInt32) -> Color {
         let color = InkChoice.color(rgb)
         return Color(uiColor: darkPaper ? color.onDarkPaper : color)
@@ -1323,18 +1296,6 @@ private struct ToolOptions: View {
         return [max(dash.on, 0.01) * Self.shownAt, dash.off * Self.shownAt]
     }
 
-    /// What the sliders of the pen in hand do.
-    private var penHint: String {
-        switch choice.penKind {
-        case .fountain:
-            return "필압 감도는 누르는 힘이, 속도 반응은 펜의 빠르기가 굵기를 얼마나 바꿀지예요(천천히 쓰면 굵게, 빨리 쓰면 가늘게). 펜끝 선명도는 획의 처음과 끝이 얼마나 뾰족할지, 획 안정화는 손떨림을 얼마나 펴 줄지예요."
-        case .brush:
-            return "붓은 획의 처음과 끝이 늘 뾰족하고, 천천히 쓰면 굵게 빨리 쓰면 가늘게 나와요. 필압 감도는 누르는 힘이 굵기를 얼마나 바꿀지, 획 안정화는 손떨림을 얼마나 펴 줄지예요."
-        default:
-            return "획 안정화는 손떨림을 얼마나 펴 줄지예요. 높이면 선이 펜을 조금 늦게 따라와요."
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             switch choice.tool {
@@ -1346,9 +1307,6 @@ private struct ToolOptions: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Text(choice.penKind.hint)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Text("굵기")
@@ -1392,11 +1350,6 @@ private struct ToolOptions: View {
                         SliderRow(title: "속도 반응", value: $choice.penFlow, range: 0...1, shown: "\(Int((choice.penFlow * 100).rounded()))%")
                     }
                     SliderRow(title: "획 안정화", value: $choice.penSteady, range: 0...1, shown: "\(Int((choice.penSteady * 100).rounded()))%")
-                    Text(penHint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    putDown("긋고 멈추면 직선·도형으로 펴기", $choice.holdStraight)
                 }
                 ColorGrid(palette: InkChoice.penPalette, selection: $choice.penColor, darkPaper: darkPaper)
             case .highlighter:
@@ -1411,16 +1364,9 @@ private struct ToolOptions: View {
                         .frame(width: 64, alignment: .trailing)
                 }
                 SliderRow(title: "획 안정화", value: $choice.penSteady, range: 0...1, shown: "\(Int((choice.penSteady * 100).rounded()))%")
-                Text("형광펜은 종이를 물들이고 글자는 가리지 않아요. 같은 자리를 여러 번 그어도 더 진해지지 않아요.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 ColorGrid(palette: InkChoice.highlighterPalette, selection: $choice.highlighterColor, darkPaper: darkPaper)
                 putDown("항상 직선으로 긋기", $choice.highlighterStraight)
-                if !choice.highlighterStraight {
-                    putDown("긋고 멈추면 직선으로 펴기", $choice.holdStraight)
-                }
-                putDown("한 번 긋고 나면 이전 도구로 돌아가기", $choice.highlighterAuto)
+                putDown("쓰고 나면 이전 도구로", $choice.highlighterAuto)
             case .shape:
                 Picker("도형", selection: $choice.shapeKind) {
                     ForEach(ShapeKind.allCases) { kind in
@@ -1428,10 +1374,6 @@ private struct ToolOptions: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("끌어서 그려요. 직선과 화살표는 가로·세로에 가까우면 반듯하게 맞춰져요.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Text("굵기")
                         .font(.subheadline.weight(.semibold))
@@ -1442,7 +1384,7 @@ private struct ToolOptions: View {
                         .frame(width: 64, alignment: .trailing)
                 }
                 ColorGrid(palette: InkChoice.penPalette, selection: $choice.penColor, darkPaper: darkPaper)
-                putDown("한 번 그리고 나면 이전 도구로 돌아가기", $choice.shapeAuto)
+                putDown("쓰고 나면 이전 도구로", $choice.shapeAuto)
             case .eraser:
                 Picker("지우개 종류", selection: $choice.eraserKind) {
                     ForEach(EraserKind.allCases) { kind in
@@ -1451,10 +1393,6 @@ private struct ToolOptions: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(choice.eraserHighlighterOnly)
-                Text(eraserHint)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 // Every eraser has a size: the ring on the page is what it takes.
                 HStack(spacing: 12) {
                     Text("크기")
@@ -1467,13 +1405,7 @@ private struct ToolOptions: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("형광펜만 지우기", isOn: $choice.eraserHighlighterOnly)
-                    Toggle("AI 펜 표시도 지우기", isOn: $choice.eraserTakesMarks)
-                        .disabled(choice.eraserHighlighterOnly)
-                    Text("표시만 쪽에서 사라져요. 설명은 질문 목록에 남고, 거기서 표시를 다시 보이게 할 수 있어요.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Toggle("지우고 나면 이전 도구로 돌아가기", isOn: $choice.eraserAuto)
+                    Toggle("쓰고 나면 이전 도구로", isOn: $choice.eraserAuto)
                 }
                 .font(.subheadline)
                 Divider()
@@ -1482,7 +1414,7 @@ private struct ToolOptions: View {
                         .font(.subheadline)
                 }
             case .ai:
-                putDown("한 번 묻고 나면 이전 도구로 돌아가기", $choice.aiAuto)
+                putDown("쓰고 나면 이전 도구로", $choice.aiAuto)
             default:
                 EmptyView()
             }

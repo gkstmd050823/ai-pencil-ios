@@ -32,9 +32,7 @@ struct SettingsView: View {
     @AppStorage("showAiMarks") private var showAiMarks = true
     @AppStorage("pageLayout") private var layoutMode = PageLayoutMode.vertical
     @AppStorage("darkPaper") private var darkPaper = true
-    @AppStorage("gpuInk") private var gpuInk = true
     @AppStorage("tapFullScreen") private var tapFullScreen = true
-    @AppStorage("gpuLive") private var gpuLive = true
     @State private var diagnosticsCopied = false
     @State private var diagnosticsCleared = 0
     @State private var typedKey = ""
@@ -113,7 +111,7 @@ struct SettingsView: View {
         } header: {
             Text("Claude API 키")
         } footer: {
-            Text("키는 console.anthropic.com → API Keys에서 만들 수 있어요. 사용한 만큼 요금이 청구돼요. 키는 이 아이패드 안에만 저장되고, Claude에게 물어볼 때만 쓰여요.")
+            Text("이 아이패드에만 저장돼요.")
         }
     }
 
@@ -135,8 +133,6 @@ struct SettingsView: View {
             .labelsHidden()
         } header: {
             Text("설명에 쓰는 모델")
-        } footer: {
-            Text("위일수록 정확하고, 아래일수록 빠르고 저렴해요.")
         }
 
         Section {
@@ -173,7 +169,7 @@ struct SettingsView: View {
                 Text("문서의 언어").tag("doc")
             }
         } footer: {
-            Text("웹 검색을 켜 두면 문서 밖의 정보나 최신 내용이 필요할 때 Claude가 웹을 찾아보고 출처를 붙여요. 검색 1,000회에 10달러가 따로 들어요.")
+            Text("웹 검색은 1,000회에 10달러가 따로 들어요.")
         }
     }
 
@@ -181,10 +177,6 @@ struct SettingsView: View {
         Section {
             Toggle("손가락으로도 필기", isOn: $fingerDraws)
             Toggle("빈 곳을 탭하면 전체 화면", isOn: $tapFullScreen)
-            // (The pictures of the handwriting are made by the graphics processor; off, by the processor as before.)
-            Toggle("GPU로 필기 그리기", isOn: $gpuInk)
-            // (The line being written and the lines just written too; off, they are drawn as before 0.18.0.)
-            Toggle("쓰는 중인 선도 GPU로", isOn: $gpuLive)
             Picker("펜슬 두 번 탭", selection: $pencilTap) {
                 ForEach(PencilChoice.all) { item in
                     Text(item.label).tag(item.id)
@@ -197,8 +189,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("필기")
-        } footer: {
-            Text("손가락 필기를 끄면 애플 펜슬로만 쓰고 손가락으로는 화면을 움직여요. 두 번 탭은 애플 펜슬 2세대와 프로에서, 꽉 쥐기는 프로에서 돼요. 누르는 힘에 따라 굵기가 달라지게 하려면 펜 종류를 만년필로 고르세요. 펜 굵기(mm), 필압 감도, 획 안정화는 도구 막대에서 펜을 한 번 더 누르면 나와요.")
         }
     }
 
@@ -238,8 +228,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("진단")
-        } footer: {
-            Text("테스트 기록: 시작하면 화면 맨 위에 \"기록 중\" 표시가 뜨고, 그때부터 앱이 한 일(도구 바꿈, 펜과 지우개가 닿고 떨어진 때, 선이 그림으로 넘어간 때 등)을 시각과 함께 적어요. 표시를 누르면 끝나고 글 파일을 내보낼 수 있어요. 문제를 재현할 때 아이패드의 화면 기록과 함께 켜 두면 영상과 기록을 나란히 볼 수 있어요.\n\n앱이 멈추거나 꺼졌을 때 원인을 찾기 위한 기록이에요. 아이패드 안에만 있고 앱이 어디로도 보내지 않아요. 문서 내용이나 API 키는 들어 있지 않아요. \"화면에 떠 있다가 끝난 실행\"에는 앱을 쓰다가 위로 밀어 끈 경우도 들어가요.")
         }
         .id(diagnosticsCleared)
     }
@@ -261,8 +249,6 @@ struct SettingsView: View {
             Toggle("AI 표시 보이기", isOn: $showAiMarks)
         } header: {
             Text("화면")
-        } footer: {
-            Text("종이를 어둡게 하면 흰 종이는 어두운 회색으로, 글자와 필기는 밝게 보여요. 색의 종류는 그대로예요. 내보내는 PDF와 Claude에게 가는 그림은 늘 원래 색이에요.")
         }
     }
 

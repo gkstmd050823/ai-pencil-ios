@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The tools of the tool bar.
 enum InkTool: String, CaseIterable, Identifiable, Codable {
-    case pen, highlighter, eraser, ai, shape, lasso, formula
+    // (Until 0.26.1 there was a tool for moving formulas as well; the lasso does that now.)
+    case pen, highlighter, eraser, ai, shape, lasso
 
     var id: String { rawValue }
 
@@ -14,8 +15,7 @@ enum InkTool: String, CaseIterable, Identifiable, Codable {
         case .eraser: return "지우개"
         case .ai: return "AI 펜"
         case .shape: return "도형"
-        case .lasso: return "올가미"
-        case .formula: return "수식 옮기기"
+        case .lasso: return "선택"
         }
     }
 
@@ -27,7 +27,6 @@ enum InkTool: String, CaseIterable, Identifiable, Codable {
         case .ai: return "pencil.tip.crop.circle"
         case .shape: return "square.on.circle"
         case .lasso: return "lasso"
-        case .formula: return "arrow.up.and.down.and.arrow.left.and.right"
         }
     }
 }
@@ -45,16 +44,6 @@ enum PenKind: String, CaseIterable, Identifiable, Codable {
         case .ball: return "볼펜"
         case .brush: return "붓"
         case .pencil: return "연필"
-        }
-    }
-
-    var hint: String {
-        switch self {
-        case .fountain: return "누르는 힘에 따라 쓰는 동안 굵기가 달라져요"
-        case .pen: return "힘을 주면 조금 굵어져요"
-        case .ball: return "힘을 주어도 굵기가 늘 같아요"
-        case .brush: return "힘을 빼면 실처럼 가늘고, 누르면 세 배 가까이 굵어져요"
-        case .pencil: return "누르면 진해지고, 기울이면 넓게 칠해져요"
         }
     }
 
@@ -151,6 +140,7 @@ struct InkChoice: Equatable, Codable {
     /// The eraser leaves everything but highlighter alone.
     var eraserHighlighterOnly = false
     /// The eraser takes the marks of the AI pen off the page too. Their explanations are kept.
+    /// (A switch until 0.26.1; always so since.)
     var eraserTakesMarks = true
     var shapeKind = ShapeKind.line
     /// The tools that are put down by themselves once they have been used, for the one held before.
@@ -159,6 +149,7 @@ struct InkChoice: Equatable, Codable {
     var shapeAuto = false
     var aiAuto = false
     /// Draw and hold: a line whose end the pen is held still at is made straight.
+    /// (A switch until 0.26.1; always so since.)
     var holdStraight = true
     /// The highlighter draws straight lines only: from where it lands to wherever it is.
     var highlighterStraight = false
@@ -186,13 +177,11 @@ struct InkChoice: Equatable, Codable {
         eraserKind = read(.eraserKind, eraserKind)
         eraserWidth = read(.eraserWidth, eraserWidth)
         eraserHighlighterOnly = read(.eraserHighlighterOnly, eraserHighlighterOnly)
-        eraserTakesMarks = read(.eraserTakesMarks, eraserTakesMarks)
         shapeKind = read(.shapeKind, shapeKind)
         eraserAuto = read(.eraserAuto, eraserAuto)
         highlighterAuto = read(.highlighterAuto, highlighterAuto)
         shapeAuto = read(.shapeAuto, shapeAuto)
         aiAuto = read(.aiAuto, aiAuto)
-        holdStraight = read(.holdStraight, holdStraight)
         highlighterStraight = read(.highlighterStraight, highlighterStraight)
         // Settings saved before 0.8.0 had one pen width, on a scale of PencilKit's own, and a highlighter
         // width in points. The pen in use keeps the width it had; the highlighter too.
@@ -370,7 +359,7 @@ struct InkChoice: Equatable, Codable {
             return PKLassoTool()
         case .ai:
             return PKInkingTool(.monoline, color: Self.markColor, width: 2.6)
-        case .pen, .formula, .shape, .highlighter:
+        case .pen, .shape, .highlighter:
             // (Of these only the pencil writes on the canvas; the rest are the app's own.)
             return PKInkingTool(.pencil, color: penUIColor, width: pencilWidth)
         }
