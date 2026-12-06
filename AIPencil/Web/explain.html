@@ -46,6 +46,10 @@
   .katex { font-size: 1.06em; }
   .katex-display { margin: 0.9em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
   .katex-display > .katex { white-space: nowrap; }
+  .katex-display.runs-on {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
   .caret::after {
     content: ""; display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -0.16em;
     border-radius: 2px; background: var(--accent); animation: blink 1s steps(2, start) infinite;
@@ -124,6 +128,42 @@
     return html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, '</table></div>');
   }
 
+  // A formula on a line of its own that is wider than the panel was cut off at the panel's edge: it
+  // could be scrolled sideways, but nothing showed that. It is made smaller until it fits, down to
+  // a size that can still be read; one too wide even then is scrolled as before, and fades out at
+  // the edge it runs past, so that it is seen to go on.
+  var SMALLEST = 0.62;
+  function fitMath() {
+    var all = document.querySelectorAll('.katex-display');
+    for (var i = 0; i < all.length; i++) {
+      var box = all[i];
+      var room = box.clientWidth;
+      if (!room || box._room === room) continue;
+      box._room = room;
+      var inner = box.querySelector('.katex');
+      if (!inner) continue;
+      inner.style.fontSize = '';
+      box.classList.remove('runs-on');
+      var wide = box.scrollWidth;
+      if (wide <= room + 1) continue;
+      var by = Math.max(SMALLEST, (room - 2) / wide);
+      inner.style.fontSize = (1.06 * by).toFixed(3) + 'em';
+      if (box.scrollWidth > room + 1) box.classList.add('runs-on');
+    }
+  }
+  window.addEventListener('resize', fitMath);
+  // (The formulas' own letters arrive after the first formula is laid out, and are wider than the
+  // letters that stood in for them: everything is measured again once they are there.)
+  function fitMathAnew() {
+    var all = document.querySelectorAll('.katex-display');
+    for (var i = 0; i < all.length; i++) all[i]._room = 0;
+    fitMath();
+  }
+  if (document.fonts) {
+    if (document.fonts.ready) document.fonts.ready.then(fitMathAnew);
+    if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', fitMathAnew);
+  }
+
   var lastCount = 0;
   // Whether the view is being kept on the latest question.
   var held = false;
@@ -154,6 +194,7 @@
         }
       }
     }
+    fitMath();
     if (state.notice) { noticeEl.style.display = ''; noticeEl.textContent = state.notice; }
     else noticeEl.style.display = 'none';
 
