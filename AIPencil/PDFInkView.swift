@@ -1686,6 +1686,10 @@ struct PDFInkView: UIViewRepresentable {
                         })
                     }
                     if scroll.isDirectionalLockEnabled { scroll.isDirectionalLockEnabled = false }
+                    // No scroll bars over the pages, as in other note apps: the page number says where
+                    // one is. (Looked at each time, in case PDFKit shows them again.)
+                    if scroll.showsVerticalScrollIndicator { scroll.showsVerticalScrollIndicator = false }
+                    if scroll.showsHorizontalScrollIndicator { scroll.showsHorizontalScrollIndicator = false }
                 }
                 queue.append(contentsOf: next.subviews)
             }
