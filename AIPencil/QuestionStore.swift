@@ -100,6 +100,11 @@ struct QuestionStore {
         try? jpeg.write(to: cropURL(id), options: .atomic)
     }
 
+    /// The files a question is kept in.
+    func files(_ id: UUID) -> [URL] {
+        [url(id), messagesURL(id), cropURL(id)]
+    }
+
     func delete(_ id: UUID) {
         for file in [url(id), messagesURL(id), cropURL(id)] {
             try? FileManager.default.removeItem(at: file)

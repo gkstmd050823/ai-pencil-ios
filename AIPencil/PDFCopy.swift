@@ -41,7 +41,10 @@ enum PDFCopy {
     /// With [secondAfter] there are two parts, and the pages of the second go in after that many pages of
     /// the first, which is a document that pages are being put into: its table of contents is kept too,
     /// with the places it names.
-    static func join(_ parts: [Part], secondAfter: Int? = nil) throws -> Data {
+    ///
+    /// With [keepContents] the first part's table of contents is kept as well, though nothing is put in:
+    /// what it says of pages that are left out points nowhere.
+    static func join(_ parts: [Part], secondAfter: Int? = nil, keepContents: Bool = false) throws -> Data {
         var out: [UInt8] = Array("%PDF-1.7\n%".utf8) + [0xE2, 0xE3, 0xCF, 0xD3, 0x0A]
         // Object 1 is the catalogue and 2 the list of pages; both are written last.
         var offsets: [Int: Int] = [:]
@@ -141,7 +144,7 @@ enum PDFCopy {
                     PDFAppend.write(.dict(made), into: &out)
                     end()
                 }
-                if secondAfter != nil, order == 0, let root = try reader.resolve(reader.trailer["Root"])?.dict {
+                if secondAfter != nil || keepContents, order == 0, let root = try reader.resolve(reader.trailer["Root"])?.dict {
                     // The table of contents points at pages, all of which have their new numbers by now;
                     // what it points at by name is listed in one of two other places.
                     if let outlines = root["Outlines"] { extras["Outlines"] = copied(outlines) }

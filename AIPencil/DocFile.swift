@@ -23,7 +23,7 @@ final class InkPageMaker: NSObject, PDFDocumentDelegate {
 /// such a copy the letters of many fonts no longer say what they are: text read from it, to search or
 /// to send along with a question, comes out as other letters.
 enum DocFile {
-    private static func listURL(for pdfURL: URL) -> URL {
+    static func listURL(for pdfURL: URL) -> URL {
         pdfURL.deletingLastPathComponent().appendingPathComponent("pages.json")
     }
 

@@ -30,6 +30,10 @@ on:
         description: Draw pages of handwriting both ways (processor and graphics processor) in a simulator and compare. A few minutes.
         type: boolean
         default: false
+      pages:
+        description: Delete pages of a made-up document and put them back in a simulator, and check what is on disk. A few minutes.
+        type: boolean
+        default: false
 
 # The build reads the repository and nothing more: its token can write nowhere.
 permissions:
@@ -59,7 +63,7 @@ jobs:
 
       # First for the simulator: it is the quicker build, so a compile error shows up sooner.
       - name: Build for the simulator
-        if: github.event_name == 'workflow_dispatch' && (inputs.verify || inputs.convert || inputs.gpu)
+        if: github.event_name == 'workflow_dispatch' && (inputs.verify || inputs.convert || inputs.gpu || inputs.pages)
         run: |
           set -o pipefail
           xcodebuild build \
@@ -371,6 +375,63 @@ jobs:
           path: |
             converted
             samples
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # A document made up in the app has pages deleted and put back, and what is on disk is looked at
+      # after each step ("page check: ..." in the app's notes); then the app itself does the same on show.
+      - name: Delete pages and put them back in a simulator
+        if: github.event_name == 'workflow_dispatch' && inputs.pages
+        run: |
+          set -e
+          mkdir -p pages
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          found = ""
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if "iPad" in d["name"]:
+                      found = d["udid"]
+          print(found)')
+          if [ -z "$UDID" ]; then echo "no iPad simulator on this runner"; exit 1; fi
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/AIPencil.app
+          DATA=$(xcrun simctl get_app_container "$UDID" app.aipencil.ios data)
+          rm -f "$DATA/Documents/debug.log"
+          xcrun simctl launch --terminate-running-process "$UDID" app.aipencil.ios -noRestore -pageCheck
+          for i in $(seq 1 60); do
+            if grep -q "^page check: done" "$DATA/Documents/debug.log" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          shot() {
+            name="$1"; wait="$2"; shift 2
+            xcrun simctl launch --terminate-running-process "$UDID" app.aipencil.ios -noRestore "$@"
+            sleep "$wait"
+            xcrun simctl io "$UDID" screenshot "pages/$name.png"
+          }
+          # The list of pages; a page pulled out at the end of a notebook, and of a document that has
+          # no paper yet (which asks); a page deleted, and put back; a page copied.
+          shot 1-list 10 -sample -demoNavigator pages
+          shot 2-pulled-note 10 -demoNote -demoPaper lined -demoEndPull
+          shot 3-pulled-asks 9 -sample -demoEndPull
+          shot 4-deleted 10 -sample -demoInk -demoDeletePage
+          shot 5-put-back 14 -sample -demoPage 1 -demoDeletePage -demoRestorePages
+          shot 6-copied 12 -sample -demoPage 5 -demoCopyPage
+          shot 7-list-after 10 -sample -demoNavigator pages
+          cp "$DATA/Documents/debug.log" pages/app-debug.log 2>/dev/null || true
+          grep -E "^(page check|pages|end pull): " pages/app-debug.log || true
+          if grep -q "^page check: .*FAILED" pages/app-debug.log; then echo "a check of deleting pages failed"; exit 1; fi
+          if ! grep -q "^page check: done, 0 failed" pages/app-debug.log; then echo "the checks of deleting pages did not run to the end"; exit 1; fi
+          xcrun simctl shutdown "$UDID" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.pages
+        with:
+          name: pages
+          path: pages
           if-no-files-found: ignore
           retention-days: 14
 

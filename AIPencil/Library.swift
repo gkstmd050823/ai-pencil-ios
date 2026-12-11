@@ -13,6 +13,9 @@ struct Doc: Identifiable, Codable, Hashable {
     var openedAt: Date?
     /// For a notebook, the paper its pages are made of; pages added later are of the same.
     var paper: PaperKind?
+    /// For a document that is not a notebook: the paper chosen for the pages added to it, which a page
+    /// pulled out at its end is made of. Nil until one has been chosen.
+    var endPaper: PaperKind?
 }
 
 /// A folder on the shelf. Folders hold documents, not other folders.
@@ -123,6 +126,8 @@ final class Library: ObservableObject {
     var shelfFolder: UUID?
     /// What is being done that the screen has to wait for ("쪽을 넣는 중"); nil when nothing is.
     @Published var working: String?
+    /// The pages last deleted, while they can still be put back.
+    @Published private(set) var removal: PageRemoval?
     /// The page a document is to open at the next time it is opened: where pages were just put into it.
     private static var startPages: [UUID: Int] = [:]
 
@@ -397,9 +402,17 @@ final class Library: ObservableObject {
     /// Adds a page after page [index], as large as that page is shown. Everything written on later pages
     /// moves along with them. The PDF itself is left as it is: the new page goes on the list kept beside it.
     func insertBlankPage(in doc: Doc, after index: Int, paper: PaperKind = .blank) throws {
+        try insertBlankPage(in: doc, at: index + 1, like: index, paper: paper)
+    }
+
+    /// Adds a page that becomes page [place] of the document (counted from zero), as large as page [like]
+    /// is shown.
+    func insertBlankPage(in doc: Doc, at place: Int, like: Int, paper: PaperKind = .blank) throws {
+        forgetRemoval()
         let url = pdfURL(for: doc.id)
-        guard let pdf = DocFile.open(url), let current = pdf.page(at: index) else { throw ImportError.unreadable }
+        guard let pdf = DocFile.open(url), let current = pdf.page(at: like) else { throw ImportError.unreadable }
         let before = pdf.pageCount
+        let index = min(max(place, 0), before) - 1
         // A page shown turned by a quarter is as wide as its own height.
         let crop = current.bounds(for: .cropBox).size
         let sideways = (current.rotation / 90) % 2 != 0
@@ -428,6 +441,7 @@ final class Library: ObservableObject {
     /// [PDFCopy]); the blank pages listed beside it are renumbered to stand where they stood.
     @MainActor
     func insertPages(from sources: [URL], into doc: Doc, after index: Int) async throws -> (added: Int, failed: Int) {
+        forgetRemoval()
         let url = pdfURL(for: doc.id)
         let directory = folder(for: doc.id)
         let result = await Task.detached(priority: .userInitiated) { () -> (added: Int, failed: Int) in
@@ -467,6 +481,95 @@ final class Library: ObservableObject {
         }
         guard result.added > 0 else { throw ImportError.cannotAdd }
         return result
+    }
+
+    // MARK: pages deleted, put back, copied
+
+    /// The pages last deleted can no longer be put back.
+    func forgetRemoval() {
+        guard let removal else { return }
+        PageEdits.forget(in: folder(for: removal.doc))
+        self.removal = nil
+    }
+
+    /// The first page may be another now: its picture on the shelf is drawn anew.
+    private func dropCover(of id: UUID) {
+        covers.removeObject(forKey: id.uuidString as NSString)
+        try? FileManager.default.removeItem(at: folder(for: id).appendingPathComponent("cover.jpg"))
+    }
+
+    /// Deletes pages of [doc] (as shown, counted from zero), with everything written on them. They can
+    /// be put back with [restorePages] until pages are next added or deleted. Nothing of the document may
+    /// be open meanwhile.
+    @MainActor
+    func deletePages(_ indices: [Int], of doc: Doc) async throws {
+        forgetRemoval()
+        let url = pdfURL(for: doc.id)
+        let directory = folder(for: doc.id)
+        let done = try await Task.detached(priority: .userInitiated) {
+            try PageEdits.delete(indices, pdfURL: url, folder: directory)
+        }.value
+        guard !done.pages.isEmpty else { return }
+        if let at = docs.firstIndex(where: { $0.id == doc.id }) {
+            docs[at].pageCount = done.before - done.pages.count
+            save()
+        }
+        if done.pages.contains(0) { dropCover(of: doc.id) }
+        removal = PageRemoval(doc: doc.id, pages: done.pages, countBefore: done.before)
+    }
+
+    /// Puts the pages last deleted back. False when there were none to put back.
+    @MainActor
+    func restorePages() async -> Bool {
+        guard let removal else { return false }
+        self.removal = nil
+        let url = pdfURL(for: removal.doc)
+        let directory = folder(for: removal.doc)
+        let back = await Task.detached(priority: .userInitiated) {
+            PageEdits.restore(pages: removal.pages, before: removal.countBefore, pdfURL: url, folder: directory)
+        }.value
+        guard back else { return false }
+        if let at = docs.firstIndex(where: { $0.id == removal.doc }) {
+            docs[at].pageCount = removal.countBefore
+            save()
+        }
+        if removal.pages.contains(0) { dropCover(of: removal.doc) }
+        return true
+    }
+
+    /// Makes a copy of each of the pages at [indices], right after the page it is a copy of, with the
+    /// handwriting and the formulas of that page (not the questions asked on it). Says how many were made.
+    @MainActor
+    func duplicatePages(_ indices: [Int], of doc: Doc) async throws -> Int {
+        let url = pdfURL(for: doc.id)
+        let directory = folder(for: doc.id)
+        var made = 0
+        // From the last down: a copy put in moves only the pages after it.
+        for index in Array(Set(indices)).sorted(by: >) {
+            guard let own = PDFDocument(url: url)?.pageCount, own > 0 else { throw ImportError.unreadable }
+            let list = DocFile.addedPages(of: url)
+            let layout = DocFile.layout(list, ownCount: own)
+            guard index >= 0, index < layout.count else { continue }
+            if let which = layout[index] {
+                try insertBlankPage(in: doc, after: index, paper: list[which].paper)
+            } else {
+                let number = layout.prefix(index).filter { $0 == nil }.count
+                let single = FileManager.default.temporaryDirectory.appendingPathComponent("copy-\(UUID().uuidString).pdf")
+                defer { try? FileManager.default.removeItem(at: single) }
+                guard PDFCopy.write([(url, [number])], to: single) else { throw ImportError.cannotAdd }
+                _ = try await insertPages(from: [single], into: doc, after: index)
+            }
+            PageEdits.copyWriting(from: index, to: index + 1, folder: directory)
+            made += 1
+        }
+        return made
+    }
+
+    /// The paper the pages added to a document that is not a notebook are made of from now on.
+    func setEndPaper(_ paper: PaperKind, for id: UUID) {
+        guard let at = docs.firstIndex(where: { $0.id == id }), docs[at].endPaper != paper else { return }
+        docs[at].endPaper = paper
+        save()
     }
 
     func rename(_ doc: Doc, to title: String) {

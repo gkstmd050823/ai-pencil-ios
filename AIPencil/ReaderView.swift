@@ -23,6 +23,14 @@ private struct NavigatorRequest: Identifiable {
     var query = ""
 }
 
+/// A word shown for a few seconds after pages were added or deleted, with a way to take it back.
+private struct PageNote: Identifiable, Equatable {
+    let id = UUID()
+    var text: String
+    /// The page that was added and would be deleted again; nil when pages were deleted and would be put back.
+    var added: Int?
+}
+
 /// One open document: the tool bar, under it the pages with handwriting, formulas and marks on top, and
 /// beside or below them the explanation of a mark when one is open.
 struct ReaderView: View {
@@ -84,6 +92,10 @@ struct ReaderView: View {
     @State private var exported: ExportedFile?
     @State private var dragStart: Double?
     @State private var ready = false
+    /// Pages were just added or deleted: said for a few seconds, with a way to take it back.
+    @State private var pageNote: PageNote?
+    /// A page was pulled out at the end of a document that has no paper of its own yet: which paper?
+    @State private var askingPaper = false
 
     init(doc: Doc, lead: AnyView = AnyView(EmptyView())) {
         self.doc = doc
@@ -101,6 +113,10 @@ struct ReaderView: View {
     private var wantsDark: Bool { darkPaper && scheme == .dark }
     private var showsDark: Bool { paperDark ?? wantsDark }
     private var marked: Bool { bookmarks.contains(controller.pageIndex) }
+    /// The document as the shelf has it now (the one handed in is as it was when this screen opened).
+    private var current: Doc { library.docs.first { $0.id == doc.id } ?? doc }
+    /// The paper pages are added in without asking: a notebook's own, or the one chosen for this document.
+    private var usualPaper: PaperKind? { current.paper ?? current.endPaper }
     /// How many questions of this document have an answer.
     private var answered: Int { session.questions.filter { !$0.turns.isEmpty }.count }
 
@@ -171,7 +187,15 @@ struct ReaderView: View {
             }
         }
         .sheet(item: $navigator) { request in
-            NavigatorSheet(controller: controller, bookmarks: $bookmarks, tab: request.tab, query: request.query)
+            NavigatorSheet(controller: controller, bookmarks: $bookmarks, editor: pageEditor, tab: request.tab, query: request.query)
+        }
+        .alert("어떤 종이로 추가할까요?", isPresented: $askingPaper) {
+            ForEach(PaperKind.allCases) { kind in
+                Button(kind.label) { addAtEnd(kind) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("이 문서에서는 다음부터 이 종이로 추가해요.")
         }
         .sheet(item: $exported) { file in
             ActivityView(items: [file.url])
@@ -219,6 +243,8 @@ struct ReaderView: View {
                 library.showing = nil
                 library.pageOnShow = nil
             }
+            // (Pages deleted here can be put back while the document is on show, and no longer.)
+            if library.removal?.doc == doc.id { library.forgetRemoval() }
         }
         .fullScreenCover(isPresented: $showingBook) {
             EpubReader(root: library.bookFolder(for: doc.id), key: doc.id.uuidString)
@@ -383,9 +409,24 @@ struct ReaderView: View {
                 Label(marked ? "책갈피 지우기" : "이 쪽에 책갈피", systemImage: marked ? "bookmark.slash" : "bookmark")
             }
             Menu {
-                Section("이 쪽 뒤에") {
-                    ForEach(PaperKind.allCases) { kind in
-                        Button(kind.label) { addPage(kind) }
+                if let paper = usualPaper {
+                    Button {
+                        addPage(paper)
+                    } label: {
+                        Label("쪽 추가", systemImage: "doc.badge.plus")
+                    }
+                    Menu {
+                        ForEach(PaperKind.allCases) { kind in
+                            Button(kind.label) { addPage(kind) }
+                        }
+                    } label: {
+                        Label("다른 종이", systemImage: "doc")
+                    }
+                } else {
+                    Section("이 쪽 뒤에") {
+                        ForEach(PaperKind.allCases) { kind in
+                            Button(kind.label) { addPage(kind) }
+                        }
                     }
                 }
                 Button {
@@ -402,6 +443,13 @@ struct ReaderView: View {
                 }
             } label: {
                 Label("추가", systemImage: "plus")
+            }
+            if !readOnly, controller.pageCount > 1 {
+                Button(role: .destructive) {
+                    deletePages([controller.pageIndex])
+                } label: {
+                    Label("이 쪽 삭제", systemImage: "trash")
+                }
             }
             Menu {
                 Button("문서 전체") {
@@ -528,6 +576,24 @@ struct ReaderView: View {
                         .padding(.vertical, 9)
                         .background(.regularMaterial, in: Capsule())
                         .padding(.top, toolBarLow ? 12 : 70)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let note = pageNote {
+                    HStack(spacing: 14) {
+                        Text(note.text)
+                            .font(.subheadline)
+                        Button("되돌리기") {
+                            undoPages(note)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .padding(.bottom, toolBarLow ? 118 : 56)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -699,6 +765,13 @@ struct ReaderView: View {
         controller.onPencil = { action in
             pencil(action)
         }
+        controller.endPullAllowed = {
+            // (Asked of the settings themselves: this is called long after this screen was drawn.)
+            !UserDefaults.standard.bool(forKey: "readOnly")
+        }
+        controller.onEndPull = {
+            pulledPastEnd()
+        }
         let translator = self.translator
         controller.onTranslate = { text in
             translator.translate(text)
@@ -732,22 +805,164 @@ struct ReaderView: View {
         }
     }
 
-    private func addPage(_ paper: PaperKind) {
-        guard let index = controller.currentPageIndex else { return }
+    /// Before the document's pages are renumbered: everything on disk, and nothing more written by the
+    /// page view that is on show, whose page numbers are about to be wrong.
+    private func putAway() {
         session.close()
-        // Everything on disk first, and nothing more written by the old page view: its page numbers are about to be wrong.
         controller.saveAndRetire()
-        do {
-            try library.insertBlankPage(in: doc, after: index, paper: paper)
-            startPage = index + 1
-        } catch {
-            errorText = error.localizedDescription
-            startPage = index
-        }
-        // The questions' and bookmarks' page numbers changed on disk along with everything else.
+    }
+
+    /// After the pages were renumbered: the document is opened afresh, at this page. The questions' and
+    /// bookmarks' page numbers changed on disk along with everything else.
+    private func comeBack(to page: Int) {
+        startPage = max(page, 0)
         session.attach(title: doc.title, pdfURL: library.pdfURL(for: doc.id), folder: folder, controller: controller)
         bookmarks = BookmarkStore(folder: folder).load()
         reloadToken = UUID()
+    }
+
+    /// Says for a few seconds that pages were added or deleted, with a way to take it back.
+    private func say(_ note: PageNote) {
+        pageNote = note
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            if pageNote?.id == note.id { pageNote = nil }
+        }
+    }
+
+    /// A page of this paper after the page on show.
+    private func addPage(_ paper: PaperKind) {
+        guard let index = controller.currentPageIndex else { return }
+        addPage(paper, at: index + 1)
+    }
+
+    /// A page of this paper that becomes the page of this number (from zero). True when it was added.
+    @discardableResult
+    private func addPage(_ paper: PaperKind, at place: Int) -> Bool {
+        guard library.working == nil, controller.pageCount > 0 else { return false }
+        let at = min(max(place, 0), controller.pageCount)
+        let shown = controller.currentPageIndex ?? 0
+        pageNote = nil
+        putAway()
+        var added = false
+        do {
+            // (As large as the page it comes after; the first page of all, as large as the one it comes before.)
+            try library.insertBlankPage(in: doc, at: at, like: max(at - 1, 0), paper: paper)
+            added = true
+            // A document that is not a notebook remembers the paper its pages are added in.
+            if current.paper == nil { library.setEndPaper(paper, for: doc.id) }
+        } catch {
+            errorText = error.localizedDescription
+        }
+        comeBack(to: added ? at : shown)
+        return added
+    }
+
+    /// The pages were pulled on past the end of the document: a page there, of the document's paper, or
+    /// of the paper that is asked for when the document has none yet.
+    private func pulledPastEnd() {
+        guard !readOnly, library.working == nil, controller.pageCount > 0 else { return }
+        if let paper = usualPaper {
+            addAtEnd(paper)
+        } else {
+            askingPaper = true
+        }
+    }
+
+    private func addAtEnd(_ paper: PaperKind) {
+        let place = controller.pageCount
+        if addPage(paper, at: place) {
+            say(PageNote(text: "쪽을 추가했어요", added: place))
+        }
+    }
+
+    /// Deletes pages (counted from zero), with what is written on them. It can be taken back for a while.
+    private func deletePages(_ pages: [Int], quietly: Bool = false) {
+        let count = controller.pageCount
+        let gone = Set(pages.filter { $0 >= 0 && $0 < count })
+        guard library.working == nil, !gone.isEmpty else { return }
+        guard gone.count < count else {
+            errorText = PageEditError.lastPage.localizedDescription
+            return
+        }
+        let shown = controller.currentPageIndex ?? 0
+        pageNote = nil
+        putAway()
+        library.working = "쪽을 지우는 중"
+        Task { @MainActor in
+            do {
+                try await library.deletePages(Array(gone), of: doc)
+                // The page that was on show, or the one that took its place.
+                let before = gone.filter { $0 < shown }.count
+                comeBack(to: min(shown - before, count - gone.count - 1))
+                if quietly {
+                    library.forgetRemoval()
+                } else {
+                    say(PageNote(text: gone.count == 1 ? "쪽을 지웠어요" : "\(gone.count)쪽을 지웠어요", added: nil))
+                }
+            } catch {
+                errorText = error.localizedDescription
+                comeBack(to: shown)
+            }
+            library.working = nil
+        }
+    }
+
+    private func duplicatePages(_ pages: [Int]) {
+        guard library.working == nil, !pages.isEmpty else { return }
+        let shown = controller.currentPageIndex ?? 0
+        pageNote = nil
+        putAway()
+        library.working = "쪽을 복제하는 중"
+        Task { @MainActor in
+            do {
+                _ = try await library.duplicatePages(pages, of: doc)
+                // (One page copied: its copy is shown. Several: the reader stays where they were.)
+                let earlier = pages.filter { $0 < shown }.count
+                comeBack(to: pages.count == 1 ? pages[0] + 1 : shown + earlier)
+            } catch {
+                errorText = error.localizedDescription
+                comeBack(to: shown)
+            }
+            library.working = nil
+        }
+    }
+
+    /// Takes back what a note spoke of: a page added is deleted again, pages deleted are put back.
+    private func undoPages(_ note: PageNote) {
+        pageNote = nil
+        if let added = note.added {
+            deletePages([added], quietly: true)
+            return
+        }
+        restorePages()
+    }
+
+    private func restorePages() {
+        guard library.working == nil, let removal = library.removal, removal.doc == doc.id else { return }
+        let shown = controller.currentPageIndex ?? 0
+        pageNote = nil
+        putAway()
+        library.working = "쪽을 되돌리는 중"
+        Task { @MainActor in
+            let back = await library.restorePages()
+            comeBack(to: back ? (removal.pages.first ?? shown) : shown)
+            if !back { errorText = "쪽을 되돌리지 못했어요." }
+            library.working = nil
+        }
+    }
+
+    /// What the list of pages can do to the pages; nil while reading only.
+    private var pageEditor: PageEditor? {
+        if readOnly { return nil }
+        return PageEditor(
+            version: reloadToken,
+            paper: usualPaper,
+            canUndo: library.removal?.doc == doc.id,
+            add: { place, paper in _ = addPage(paper, at: place) },
+            duplicate: { pages in duplicatePages(pages) },
+            delete: { pages in deletePages(pages) },
+            undo: { restorePages() }
+        )
     }
 
     /// Puts the pages of other PDFs into this document, after the page being read or after the last one,
@@ -841,6 +1056,19 @@ struct ReaderView: View {
         }
         if arguments.contains("-demoTurn") {
             later(3) { controller.demoTurn() }
+        }
+        // (Pages pulled out at the end, deleted and put back, as a hand would have.)
+        if arguments.contains("-demoEndPull") {
+            later(3) { controller.onEndPull?() }
+        }
+        if arguments.contains("-demoDeletePage") {
+            later(3) { deletePages([controller.pageIndex]) }
+        }
+        if arguments.contains("-demoCopyPage") {
+            later(3) { duplicatePages([controller.pageIndex]) }
+        }
+        if arguments.contains("-demoRestorePages") {
+            later(6) { restorePages() }
         }
         if arguments.contains("-demoAddPage") {
             later(2) { addPage(PaperKind(rawValue: defaults.string(forKey: "demoPaper") ?? "") ?? .blank) }

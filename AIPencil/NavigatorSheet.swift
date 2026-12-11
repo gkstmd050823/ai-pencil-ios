@@ -9,6 +9,22 @@ private struct OutlineEntry: Identifiable {
     let page: Int?
 }
 
+/// What the list of pages can do to the pages, and what it needs to know for it. The reading screen does
+/// the work: it has to put away what it holds of the document first.
+struct PageEditor {
+    /// Changes whenever the pages have changed, and the small pictures are to be drawn anew.
+    var version: UUID
+    /// The paper pages are added in without asking; nil when one has to be chosen.
+    var paper: PaperKind?
+    /// Pages just deleted can be put back.
+    var canUndo: Bool
+    /// A page of this paper that becomes the page of this number (from zero).
+    var add: (Int, PaperKind) -> Void
+    var duplicate: ([Int]) -> Void
+    var delete: ([Int]) -> Void
+    var undo: () -> Void
+}
+
 /// Finding one's way about a document: its pages as small pictures, its table of contents, the pages
 /// marked to come back to, and a search of its words.
 struct NavigatorSheet: View {
@@ -29,6 +45,11 @@ struct NavigatorSheet: View {
 
     @ObservedObject var controller: ReaderController
     @Binding var bookmarks: [Int]
+    /// Nil while reading only: the pages are then looked at and not changed.
+    var editor: PageEditor?
+    /// Picking pages to copy or delete several at once, and the pages picked.
+    @State private var selecting = false
+    @State private var picked = Set<Int>()
     @Environment(\.dismiss) private var dismiss
     @State private var tab: Tab
     @State private var query: String
@@ -41,9 +62,10 @@ struct NavigatorSheet: View {
 
     private let columns = [GridItem(.adaptive(minimum: 120, maximum: 170), spacing: 18)]
 
-    init(controller: ReaderController, bookmarks: Binding<[Int]>, tab: Tab = .pages, query: String = "") {
+    init(controller: ReaderController, bookmarks: Binding<[Int]>, editor: PageEditor? = nil, tab: Tab = .pages, query: String = "") {
         self.controller = controller
         _bookmarks = bookmarks
+        self.editor = editor
         _tab = State(initialValue: tab)
         _query = State(initialValue: query)
     }
@@ -73,7 +95,24 @@ struct NavigatorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("닫기") { dismiss() }
                 }
+                ToolbarItem(placement: .cancellationAction) {
+                    if editor != nil, tab == .pages, controller.pageCount > 0 {
+                        Button(selecting ? "완료" : "선택") {
+                            selecting.toggle()
+                            picked = []
+                        }
+                    }
+                }
             }
+        }
+        .onChange(of: editor?.version) {
+            // The pages are others now: their pictures are drawn from the document as it is.
+            thumbnails = controller.pdfURL.map { ThumbnailSource(url: $0) }
+            picked = []
+        }
+        .onChange(of: tab) {
+            selecting = false
+            picked = []
         }
         .onAppear {
             if thumbnails == nil, let url = controller.pdfURL {
@@ -109,16 +148,11 @@ struct NavigatorSheet: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(0..<controller.pageCount, id: \.self) { index in
-                        Button {
-                            go(index)
-                        } label: {
-                            PageThumbnail(
-                                source: thumbnails, index: index,
-                                current: index == controller.pageIndex, marked: bookmarks.contains(index)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .id(index)
+                        pageCell(index)
+                            .id(index)
+                    }
+                    if let editor, !selecting {
+                        addCell(editor)
                     }
                 }
                 .padding(20)
@@ -127,6 +161,166 @@ struct NavigatorSheet: View {
                 proxy.scrollTo(controller.pageIndex, anchor: .center)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let editor {
+                if selecting {
+                    pickedBar(editor)
+                } else if editor.canUndo {
+                    undoBar(editor)
+                }
+            }
+        }
+    }
+
+    /// One page of the list. Touched, it is gone to, or (picking pages) picked; held, it offers what can
+    /// be done with it.
+    @ViewBuilder
+    private func pageCell(_ index: Int) -> some View {
+        let cell = Button {
+            if selecting {
+                if picked.contains(index) { picked.remove(index) } else { picked.insert(index) }
+            } else {
+                go(index)
+            }
+        } label: {
+            PageThumbnail(
+                source: thumbnails, index: index,
+                current: index == controller.pageIndex, marked: bookmarks.contains(index),
+                picked: selecting ? picked.contains(index) : nil
+            )
+            // (A page that has become another page is drawn anew.)
+            .id("\(index) \(editor?.version.uuidString ?? "")")
+        }
+        .buttonStyle(.plain)
+        if let editor, !selecting {
+            cell.contextMenu {
+                addButtons("앞에 추가", at: index, editor)
+                addButtons("뒤에 추가", at: index + 1, editor)
+                Button {
+                    editor.duplicate([index])
+                } label: {
+                    Label("복제", systemImage: "plus.square.on.square")
+                }
+                if controller.pageCount > 1 {
+                    Divider()
+                    Button(role: .destructive) {
+                        editor.delete([index])
+                    } label: {
+                        Label("삭제", systemImage: "trash")
+                    }
+                }
+            }
+        } else {
+            cell
+        }
+    }
+
+    /// Adds a page of the document's paper at once; where no paper has been chosen, offers the papers.
+    @ViewBuilder
+    private func addButtons(_ title: String, at place: Int, _ editor: PageEditor) -> some View {
+        if let paper = editor.paper {
+            Button {
+                editor.add(place, paper)
+            } label: {
+                Label(title, systemImage: "plus")
+            }
+        } else {
+            Menu {
+                ForEach(PaperKind.allCases) { kind in
+                    Button(kind.label) { editor.add(place, kind) }
+                }
+            } label: {
+                Label(title, systemImage: "plus")
+            }
+        }
+    }
+
+    /// After the last page: a page more.
+    @ViewBuilder
+    private func addCell(_ editor: PageEditor) -> some View {
+        let face = VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.primary.opacity(0.25), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                .aspectRatio(0.72, contentMode: .fit)
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            Text(" ")
+                .font(.caption)
+        }
+        .contentShape(Rectangle())
+        .accessibilityLabel("쪽 추가")
+        if let paper = editor.paper {
+            Button {
+                editor.add(controller.pageCount, paper)
+            } label: {
+                face
+            }
+            .buttonStyle(.plain)
+        } else {
+            Menu {
+                ForEach(PaperKind.allCases) { kind in
+                    Button(kind.label) { editor.add(controller.pageCount, kind) }
+                }
+            } label: {
+                face
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// Picking pages: what is done with the ones picked.
+    private func pickedBar(_ editor: PageEditor) -> some View {
+        let chosen = !picked.isEmpty
+        let everyPage = picked.count >= controller.pageCount
+        return HStack(spacing: 0) {
+            Button {
+                let pages = picked.sorted()
+                selecting = false
+                picked = []
+                editor.duplicate(pages)
+            } label: {
+                Label("복제", systemImage: "plus.square.on.square")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!chosen)
+            Text(chosen ? "\(picked.count)쪽" : "쪽을 고르세요")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+            Button(role: .destructive) {
+                let pages = picked.sorted()
+                selecting = false
+                picked = []
+                editor.delete(pages)
+            } label: {
+                Label("삭제", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            // (A document keeps at least one page.)
+            .disabled(!chosen || everyPage)
+        }
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private func undoBar(_ editor: PageEditor) -> some View {
+        HStack(spacing: 14) {
+            Text("쪽을 지웠어요")
+                .font(.subheadline)
+            Button("되돌리기") {
+                editor.undo()
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .padding(.bottom, 10)
     }
 
     // MARK: table of contents
@@ -295,6 +489,8 @@ struct PageThumbnail: View {
     let index: Int
     let current: Bool
     var marked = false
+    /// Picking pages: whether this one is picked. Nil when pages are not being picked.
+    var picked: Bool?
     @State private var picture: UIImage?
 
     var body: some View {
@@ -314,6 +510,15 @@ struct PageThumbnail: View {
                         .foregroundStyle(.tint)
                         .padding(.trailing, 8)
                         .offset(y: -2)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let picked {
+                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(picked ? Color.accentColor : Color.secondary)
+                        .background(Circle().fill(Color(uiColor: .systemBackground)).padding(2))
+                        .padding(7)
                 }
             }
             .aspectRatio(0.72, contentMode: .fit)

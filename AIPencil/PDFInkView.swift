@@ -461,6 +461,8 @@ final class SpreadTurner: NSObject, UIGestureRecognizerDelegate {
     var fingerWrites: () -> Bool = { false }
     /// Something is being written or rubbed out this moment.
     var busy: () -> Bool = { false }
+    /// A finger swept onward from the last pages, where there is nothing to turn to.
+    var onPastEnd: (() -> Void)?
 
     var isOn = false {
         didSet {
@@ -522,7 +524,16 @@ final class SpreadTurner: NSObject, UIGestureRecognizerDelegate {
     }
 
     @objc private func swept(_ swipe: UISwipeGestureRecognizer) {
-        turn(forward: swipe === forward)
+        let ahead = swipe === forward
+        if !turn(forward: ahead), ahead, isOn, atEnd { onPastEnd?() }
+    }
+
+    /// The last two pages are on show.
+    private var atEnd: Bool {
+        guard let view, let document = view.document, let page = view.currentPage else { return false }
+        let index = document.index(for: page)
+        guard index != NSNotFound else { return false }
+        return index - index % 2 + 2 >= document.pageCount
     }
 
     /// Shows the next two pages, or the two before. False at either end of the document.
@@ -1019,6 +1030,10 @@ final class ReaderController: ObservableObject {
     var onDeleteMark: ((UUID) -> Void)?
     /// Called when a tool that is to be put down after use has been used.
     var onToolUsed: ((InkTool) -> Void)?
+    /// The pages were pulled on past the end of the document and let go: a page is wanted there.
+    var onEndPull: (() -> Void)?
+    /// Whether a pull past the end is to do anything now (not while reading only).
+    var endPullAllowed: () -> Bool = { true }
     /// Words were picked out of a page with a finger, and the finger has let go.
     var onPickedText: ((String) -> Void)?
     /// The words picked were copied.
@@ -1333,6 +1348,7 @@ struct PDFInkView: UIViewRepresentable {
         private var pencilActed: CFTimeInterval = 0
         /// Turns the pages two at a time where two are shown side by side to be turned.
         let turner = SpreadTurner()
+        let endPull = EndPull()
         private var penTool = InkTool.pen
         private var penGrid = CGPoint.zero
         /// The zoom range last given to the page view.
@@ -1438,6 +1454,13 @@ struct PDFInkView: UIViewRepresentable {
             turner.fingerWrites = { [weak self] in self?.fingerDraws ?? false }
             turner.busy = { [weak self] in self?.penLine != nil || self?.rubbed != nil }
             turner.isOn = spreads
+            turner.onPastEnd = { [weak self] in
+                guard let self, !self.retired, self.controller?.endPullAllowed() ?? false else { return }
+                DebugLog.write("end pull: swept onward from the last two pages; a page is asked for")
+                self.controller?.onEndPull?()
+            }
+            // (The scroll view a pull past the end is seen in is another one as well.)
+            endPull.detach()
             // (The scroll view the pages are in is another one now; it is looked for again, and the zoom
             // range is given to the page view afresh.)
             scrollWatch?.invalidate()
@@ -1603,6 +1626,7 @@ struct PDFInkView: UIViewRepresentable {
             scrollWatch = nil
             lockWatches.forEach { $0.invalidate() }
             lockWatches = []
+            endPull.detach()
         }
 
         private func tellPage() {
@@ -3227,6 +3251,7 @@ struct PDFInkView: UIViewRepresentable {
             if ticks % 16 == 9 {
                 freeScrolling(in: view)
                 turner.keepBackSwipe()
+                watchEnd(in: view)
             }
             placeCanvases()
             let pages = Self.drawsPages
@@ -3911,6 +3936,41 @@ struct PDFInkView: UIViewRepresentable {
                 let now = String(format: "%.0f/%.0f", top, low)
                 DebugLog.write("bar room: a \(type(of: scroll)) top/bottom \(was) -> \(now), given \(given.times) times, at the top: \(atTop)")
             }
+        }
+
+        /// Has the pull past the end of the document listen to the scroll view the pages move in: the one
+        /// they scroll down in, or, turned a page at a time, the page view controller's own. (Two pages
+        /// turned two at a time do not scroll; there a sweep onward from the last two does it.)
+        private func watchEnd(in view: PDFView) {
+            guard let layout else { return }
+            endPull.lift = barRoom.bottom
+            var found: UIScrollView?
+            switch layout {
+            case .twoUpPaged:
+                endPull.detach()
+                return
+            case .paged:
+                var queue = view.subviews
+                while !queue.isEmpty, found == nil {
+                    let next = queue.removeFirst()
+                    if next is PageOverlay { continue }
+                    if let scroll = next as? UIScrollView, String(describing: type(of: scroll)).contains("Queuing") { found = scroll }
+                    queue.append(contentsOf: next.subviews)
+                }
+            case .vertical, .twoUp:
+                found = Self.scrollView(in: view)
+            }
+            guard let found else { return }
+            endPull.allowed = { [weak self] in
+                guard let self, !self.retired, self.penLine == nil, self.rubbed == nil else { return false }
+                return self.controller?.endPullAllowed() ?? false
+            }
+            endPull.isLastPage = { [weak self] in
+                guard let view = self?.pdfView, let document = view.document, let page = view.currentPage else { return false }
+                return document.index(for: page) == document.pageCount - 1
+            }
+            endPull.onPull = { [weak self] in self?.controller?.onEndPull?() }
+            endPull.attach(to: found, in: view, sideways: layout == .paged)
         }
 
         /// The scroll view PDFKit keeps its pages in (the canvases are scroll views too, and are passed over).
