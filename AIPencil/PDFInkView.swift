@@ -3959,10 +3959,21 @@ struct PDFInkView: UIViewRepresentable {
             let ownTop = abs(has.top - given.top) < 0.5 ? has.top - given.roomTop : has.top
             let ownLow = abs(has.bottom - given.low) < 0.5 ? has.bottom - given.roomLow : has.bottom
             let top = ownTop + barRoom.top
-            let low = ownLow + barRoom.bottom
-            if abs(has.top - top) < 0.5, abs(has.bottom - low) < 0.5 { return }
+            var low = ownLow + barRoom.bottom
+            // Turned a page at a time, a page that fits the screen is not to be dragged up and down by
+            // the room kept for the bar (0.28.1 and before: it went up under the bar and down again, by
+            // that much, where other note apps hold such a page still). The room at the bottom is then
+            // whatever leaves nothing to scroll: the page stays where it rests, clear of the bar.
+            let high = scroll.bounds.height
+            let content = scroll.contentSize.height
+            let held = (layout == .paged || layout == .twoUpPaged) && high > 0 && content > 0 && content <= high + 0.5
+            if held { low = high - content - top }
             if scroll.isDragging || scroll.isDecelerating || scroll.isZooming { return }
-            let atTop = scroll.contentOffset.y <= 1 - has.top
+            if abs(has.top - top) < 0.5, abs(has.bottom - low) < 0.5 {
+                if held, abs(scroll.contentOffset.y + top) > 0.5 { scroll.contentOffset.y = -top }
+                return
+            }
+            let atTop = held || scroll.contentOffset.y <= 1 - has.top
             var inset = has
             inset.top = top
             inset.bottom = low
@@ -3972,13 +3983,14 @@ struct PDFInkView: UIViewRepresentable {
             given.top = top
             given.roomTop = barRoom.top
             given.low = low
-            given.roomLow = barRoom.bottom
+            given.roomLow = low - ownLow
             given.times += 1
             roomGiven.setObject(given, forKey: scroll)
             if given.times == 1 || given.times == 10 || given.times == 100 {
                 let was = String(format: "%.0f/%.0f", has.top, has.bottom)
                 let now = String(format: "%.0f/%.0f", top, low)
-                DebugLog.write("bar room: a \(type(of: scroll)) top/bottom \(was) -> \(now), given \(given.times) times, at the top: \(atTop)")
+                let fits = String(format: "%.0f in %.0f", content, high)
+                DebugLog.write("bar room: a \(type(of: scroll)) top/bottom \(was) -> \(now), given \(given.times) times, at the top: \(atTop), page \(fits)\(held ? ", held still" : "")")
             }
         }
 
