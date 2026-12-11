@@ -1708,14 +1708,56 @@ struct PDFInkView: UIViewRepresentable {
                         lockWatches.append(scroll.observe(\.isDirectionalLockEnabled, options: [.new]) { scroll, _ in
                             if scroll.isDirectionalLockEnabled { scroll.isDirectionalLockEnabled = false }
                         })
+                        // (0.27.2 only looked every so often, and bars were still seen on an iPad: now
+                        // they go off the moment anything turns them on, and it is noted that it did.)
+                        let down = scroll.showsVerticalScrollIndicator
+                        let across = scroll.showsHorizontalScrollIndicator
+                        DebugLog.write("scroll bar: a \(type(of: scroll)) came with its bars \(down ? "on" : "off") down and \(across ? "on" : "off") across")
+                        lockWatches.append(scroll.observe(\.showsVerticalScrollIndicator, options: [.new]) { [weak self] scroll, _ in
+                            guard scroll.showsVerticalScrollIndicator else { return }
+                            scroll.showsVerticalScrollIndicator = false
+                            self?.barPutBack(on: scroll)
+                        })
+                        lockWatches.append(scroll.observe(\.showsHorizontalScrollIndicator, options: [.new]) { [weak self] scroll, _ in
+                            guard scroll.showsHorizontalScrollIndicator else { return }
+                            scroll.showsHorizontalScrollIndicator = false
+                            self?.barPutBack(on: scroll)
+                        })
                     }
                     if scroll.isDirectionalLockEnabled { scroll.isDirectionalLockEnabled = false }
                     // No scroll bars over the pages, as in other note apps: the page number says where
                     // one is. (Looked at each time, in case PDFKit shows them again.)
                     if scroll.showsVerticalScrollIndicator { scroll.showsVerticalScrollIndicator = false }
                     if scroll.showsHorizontalScrollIndicator { scroll.showsHorizontalScrollIndicator = false }
+                    hideBars(of: scroll)
                 }
                 queue.append(contentsOf: next.subviews)
+            }
+        }
+
+        private var barsPutBack = 0
+        private var barsHidden = 0
+
+        private func barPutBack(on scroll: UIScrollView) {
+            barsPutBack += 1
+            let times = barsPutBack
+            if times <= 3 || times == 10 || times == 100 || times == 1000 {
+                DebugLog.write("scroll bar: turned on again on a \(type(of: scroll)) (\(times) times so far); off again")
+            }
+        }
+
+        /// The bars themselves, should one be drawn although the scroll view has been told not to show
+        /// any: they are views of the scroll view's own, and are hidden.
+        private func hideBars(of scroll: UIScrollView) {
+            for bar in scroll.subviews where !bar.isHidden {
+                let kind = String(describing: type(of: bar))
+                guard kind.contains("ScrollIndicator") else { continue }
+                bar.isHidden = true
+                barsHidden += 1
+                let times = barsHidden
+                if times <= 3 || times == 10 || times == 100 || times == 1000 {
+                    DebugLog.write("scroll bar: a \(kind) was in a \(type(of: scroll)), alpha \(bar.alpha) (\(times) so far); hidden")
+                }
             }
         }
 
@@ -3248,8 +3290,10 @@ struct PDFInkView: UIViewRepresentable {
             keepBarRoom(in: view)
             ticks += 1
             if ticks % 16 == 1 { keepZoomRange(view) }
-            if ticks % 16 == 9 {
+            if ticks % 4 == 1 {
                 freeScrolling(in: view)
+            }
+            if ticks % 16 == 9 {
                 turner.keepBackSwipe()
                 watchEnd(in: view)
             }
