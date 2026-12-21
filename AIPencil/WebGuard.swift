@@ -12,6 +12,9 @@ import WebKit
 /// The rules take a moment to be made ready when the app starts, and nothing is loaded before they are:
 /// every load the app starts in a web view goes through [load], which holds it until then. Should the
 /// rules not be made at all, the load stays held (the web view shows nothing) and the making is tried again.
+///
+/// Used from the main thread only, which the compiler sees to: what is kept here is shared by every web view.
+@MainActor
 enum WebGuard {
     private static let rules = """
     [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
@@ -32,27 +35,36 @@ enum WebGuard {
         guard list == nil, !asking else { return }
         asking = true
         tries += 1
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "no-network", encodedContentRuleList: rules) { made, error in
-            DispatchQueue.main.async {
-                asking = false
-                list = made
-                guard let made else {
-                    DebugLog.write("web: the rule that keeps web views off the network: NOT made (" + String(describing: error) + "), try \(tries); \(waiting.count) loads are held")
-                    // Tried again shortly, a few times; after that, whenever a load is next asked for.
-                    if tries < 4 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { prepare() }
-                    }
-                    return
-                }
-                DebugLog.write("web: the rule that keeps web views off the network: ready" + (waiting.isEmpty ? "" : ", \(waiting.count) loads were held for it"))
-                let held = waiting
-                waiting = []
-                for entry in held {
-                    guard let web = entry.web() else { continue }
-                    give(made, to: web)
-                    entry.start(web)
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "no-network", encodedContentRuleList: rules) { compiled, error in
+            let why: String = error.map { String(describing: $0) } ?? "no reason given"
+            Task { @MainActor in
+                WebGuard.settle(compiled, why)
+            }
+        }
+    }
+
+    /// The rules have been made, or could not be.
+    private static func settle(_ made: WKContentRuleList?, _ why: String) {
+        asking = false
+        list = made
+        guard let made else {
+            DebugLog.write("web: the rule that keeps web views off the network: NOT made (\(why)), try \(tries); \(waiting.count) loads are held")
+            // Tried again shortly, a few times; after that, whenever a load is next asked for.
+            if tries < 4 {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    prepare()
                 }
             }
+            return
+        }
+        DebugLog.write("web: the rule that keeps web views off the network: ready" + (waiting.isEmpty ? "" : ", \(waiting.count) loads were held for it"))
+        let held = waiting
+        waiting = []
+        for entry in held {
+            guard let web = entry.web() else { continue }
+            give(made, to: web)
+            entry.start(web)
         }
     }
 

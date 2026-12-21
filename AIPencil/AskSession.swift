@@ -313,15 +313,21 @@ final class AskSession: ObservableObject {
                 draftDrawing = nil
                 if let cropJPEG { store.saveCrop(cropJPEG, for: id) }
             }
-            store.save(answered)
-            store.saveMessages(messages, for: id)
+            // (On the main thread, and the conversation as it is sent has its pictures in it: how long it
+            // takes is noted, to tell whether it is worth moving off the main thread.)
+            let savingBegan = CACurrentMediaTime()
+            let keptAnswer: Bool = store.save(answered)
+            let keptTalk: Bool = store.saveMessages(messages, for: id)
+            let savingTook: Double = (CACurrentMediaTime() - savingBegan) * 1000
+            DebugLog.write("answer: kept on disk in \(String(format: "%.1f", savingTook)) ms" + (keptAnswer && keptTalk ? "" : ", NOT written"))
+            let unkept: String? = keptAnswer && keptTalk ? nil : "이 설명을 저장하지 못했어요. 앱을 닫으면 사라져요. 아이패드에 남은 공간이 있는지 확인해 주세요."
             var cut: String?
             if reply.stopReason == "max_tokens" {
                 cut = "답이 길어 중간에 끊겼어요. \"이어서\"라고 물어보면 계속돼요."
             } else if reply.stopReason == "pause_turn" {
                 cut = "검색이 길어져 답을 끝내지 못했어요. 다시 물어봐 주세요."
             }
-            let notes = [answered.notice, cut, searchRefused ? "이 API 키로는 웹 검색을 쓸 수 없어 검색 없이 답했어요." : nil]
+            let notes = [answered.notice, cut, searchRefused ? "이 API 키로는 웹 검색을 쓸 수 없어 검색 없이 답했어요." : nil, unkept]
                 .compactMap { $0 }
                 .joined(separator: "\n")
             show(id) {

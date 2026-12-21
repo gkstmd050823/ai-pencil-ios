@@ -81,14 +81,21 @@ struct QuestionStore {
         return found.sorted { $0.createdAt < $1.createdAt }
     }
 
-    func save(_ question: Question) {
-        guard let data = try? JSONEncoder().encode(question) else { return }
-        try? data.write(to: url(question.id), options: .atomic)
+    /// False when the question could not be written (no room left on the iPad, most likely): it is then
+    /// only in memory, and gone when the app is closed, which whoever asked has to be told.
+    @discardableResult
+    func save(_ question: Question) -> Bool {
+        (try? write(question)) != nil
     }
 
-    func saveMessages(_ messages: [[String: Any]], for id: UUID) {
-        guard let data = try? JSONSerialization.data(withJSONObject: messages, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
-        try? data.write(to: messagesURL(id), options: .atomic)
+    func write(_ question: Question) throws {
+        try JSONEncoder().encode(question).write(to: url(question.id), options: .atomic)
+    }
+
+    @discardableResult
+    func saveMessages(_ messages: [[String: Any]], for id: UUID) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: messages, options: [.sortedKeys, .withoutEscapingSlashes]) else { return false }
+        return (try? data.write(to: messagesURL(id), options: .atomic)) != nil
     }
 
     func loadMessages(for id: UUID) -> [[String: Any]]? {

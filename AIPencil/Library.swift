@@ -54,9 +54,12 @@ enum ImportError: LocalizedError {
     case wrongPassword
     /// The password fitted, but no copy that opens without it could be written.
     case cannotUnlock
+    /// An earlier change of page numbers is still unfinished (see [PageMoves.ready]).
+    case unsettled
 
     var errorDescription: String? {
         switch self {
+        case .unsettled: return PageEditError.unsettled.errorDescription
         case .locked: return "암호가 걸린 PDF예요. 보관함에서 가져오면 암호를 물어봐요."
         case .wrongPassword: return "암호가 맞지 않아요."
         case .cannotUnlock: return "암호는 맞지만 잠금을 푼 사본을 만들지 못했어요."
@@ -156,15 +159,9 @@ final class Library: ObservableObject {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = base.appendingPathComponent("docs", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: indexURL), let saved = try? JSONDecoder().decode([Doc].self, from: data) {
-            // (No two with the same identity: a list shown with one in it twice is not safe to show.)
-            var seen = Set<UUID>()
-            docs = saved.filter { seen.insert($0.id).inserted }
-        }
-        if let data = try? Data(contentsOf: foldersURL), let saved = try? JSONDecoder().decode([Folder].self, from: data) {
-            var seen = Set<UUID>()
-            folders = saved.filter { seen.insert($0.id).inserted }
-        }
+        let shelf = Library.readShelf(root: root)
+        docs = shelf.docs
+        folders = shelf.folders
         // A change of page numbers that was left halfway (the app was stopped in the middle of deleting,
         // putting back or putting in pages) is taken up again before anything is shown. Handwriting an
         // older version left on its way, with no note of where from, is looked for once.
@@ -180,10 +177,98 @@ final class Library: ObservableObject {
             }
         }
         if !straysLooked { UserDefaults.standard.set(true, forKey: "pageMovesStraysLooked") }
-        if recounted { save() }
+        if recounted || shelf.mended { save() }
+        if shelf.mended {
+            saveFolders()
+            Diagnostics.shared.step("the shelf's list was mended, \(shelf.found) documents found again by their folders")
+        }
         let open = (UserDefaults.standard.stringArray(forKey: "openTabs") ?? []).compactMap { UUID(uuidString: $0) }
         var seen = Set<UUID>()
         tabs = open.filter { id in docs.contains { $0.id == id } && seen.insert(id).inserted }
+    }
+
+    // MARK: the lists, read when the app starts
+
+    /// The shelf as it is read from disk.
+    struct Shelf {
+        var docs: [Doc] = []
+        var folders: [Folder] = []
+        /// A list was not as it should be and has been put right: it is to be written anew.
+        var mended = false
+        /// How many documents were not on the list and were found by their folders.
+        var found = 0
+    }
+
+    /// One of the two lists. A list that is there and cannot be read whole (damaged, or written by a
+    /// version of the app that kept it otherwise) is first copied beside itself, as
+    /// "index.unreadable-<when>.json", and then read entry by entry, keeping those that can be read.
+    /// (Until 0.28.4 such a list was taken for an empty one, and the next thing saved wrote over it: the
+    /// documents were still in their folders, and none of them was on the shelf.)
+    private static func readList<Item: Decodable>(_ url: URL) -> (items: [Item], damaged: Bool) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return ([], false) }
+        let data: Data? = try? Data(contentsOf: url)
+        if let data, let all = try? JSONDecoder().decode([Item].self, from: data) { return (all, false) }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let name: String = url.deletingPathExtension().lastPathComponent + ".unreadable-" + format.string(from: Date()) + ".json"
+        try? fm.copyItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent(name))
+        var kept: [Item] = []
+        var entries = 0
+        if let data, let parts = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+            entries = parts.count
+            for part in parts {
+                guard let entry = part as? [String: Any], let one = try? JSONSerialization.data(withJSONObject: entry) else { continue }
+                if let item = try? JSONDecoder().decode(Item.self, from: one) { kept.append(item) }
+            }
+        }
+        DebugLog.write("shelf: \(url.lastPathComponent) could not be read whole; a copy is kept as \(name), \(kept.count) of \(entries) entries read")
+        return (kept, true)
+    }
+
+    /// The documents and the folders under [root]. When the list of documents was damaged or is not
+    /// there, the documents themselves are looked for: every folder that holds a PDF and is on no list
+    /// is put on the shelf again, under a name that says so (its own name was on the list).
+    static func readShelf(root: URL) -> Shelf {
+        let fm = FileManager.default
+        var shelf = Shelf()
+        let index = root.appendingPathComponent("index.json")
+        let listed: (items: [Doc], damaged: Bool) = readList(index)
+        let shelves: (items: [Folder], damaged: Bool) = readList(root.appendingPathComponent("folders.json"))
+        // (No two with the same identity: a list shown with one in it twice is not safe to show.)
+        var seen = Set<UUID>()
+        shelf.docs = listed.items.filter { seen.insert($0.id).inserted }
+        var seenFolders = Set<UUID>()
+        shelf.folders = shelves.items.filter { seenFolders.insert($0.id).inserted }
+        shelf.mended = listed.damaged || shelves.damaged
+
+        if listed.damaged || !fm.fileExists(atPath: index.path) {
+            let names: [String] = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).sorted()
+            for name in names {
+                guard let id = UUID(uuidString: name), !seen.contains(id) else { continue }
+                let pdf = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("document.pdf")
+                guard fm.fileExists(atPath: pdf.path) else { continue }
+                let count: Int = DocFile.open(pdf)?.pageCount ?? 0
+                guard count > 0 else { continue }
+                let facts: [FileAttributeKey: Any] = (try? fm.attributesOfItem(atPath: pdf.path)) ?? [:]
+                let made: Date = (facts[.creationDate] as? Date) ?? Date()
+                shelf.found += 1
+                seen.insert(id)
+                shelf.docs.append(Doc(id: id, title: "되찾은 문서 \(shelf.found)", pageCount: count, addedAt: made, folder: nil))
+            }
+            if shelf.found > 0 {
+                shelf.mended = true
+                DebugLog.write("shelf: \(shelf.found) documents that were on no list are put on the shelf again")
+            }
+        }
+        // A document in a folder that is not there would be shown nowhere: it lies on the shelf itself.
+        for at in shelf.docs.indices {
+            guard let place = shelf.docs[at].folder, !seenFolders.contains(place) else { continue }
+            shelf.docs[at].folder = nil
+            shelf.mended = true
+        }
+        return shelf
     }
 
     // MARK: tabs
@@ -424,6 +509,7 @@ final class Library: ObservableObject {
     /// Adds a page that becomes page [place] of the document (counted from zero), as large as page [like]
     /// is shown.
     func insertBlankPage(in doc: Doc, at place: Int, like: Int, paper: PaperKind = .blank) throws {
+        guard PageMoves.ready(in: folder(for: doc.id)) else { throw ImportError.unsettled }
         forgetRemoval()
         let url = pdfURL(for: doc.id)
         guard let pdf = DocFile.open(url), let current = pdf.page(at: like) else { throw ImportError.unreadable }
@@ -454,9 +540,10 @@ final class Library: ObservableObject {
     /// [PDFCopy]); the blank pages listed beside it are renumbered to stand where they stood.
     @MainActor
     func insertPages(from sources: [URL], into doc: Doc, after index: Int) async throws -> (added: Int, failed: Int) {
-        forgetRemoval()
         let url = pdfURL(for: doc.id)
         let directory = folder(for: doc.id)
+        guard PageMoves.ready(in: directory) else { throw ImportError.unsettled }
+        forgetRemoval()
         let result = await Task.detached(priority: .userInitiated) { () -> (added: Int, failed: Int) in
             var at = index
             var added = 0
@@ -628,6 +715,11 @@ final class Library: ObservableObject {
 
     private func save() {
         guard let data = try? JSONEncoder().encode(docs) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        do {
+            try data.write(to: indexURL, options: .atomic)
+        } catch {
+            // (The list on disk stays as it was; the documents themselves are in their folders.)
+            DebugLog.write("shelf: the list of documents could not be written (\(error.localizedDescription))")
+        }
     }
 }

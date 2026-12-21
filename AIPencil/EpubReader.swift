@@ -131,6 +131,7 @@ private struct EpubPage: UIViewRepresentable {
             // chapter is loaded once the web view is under the rule that sees to that.)
             let file = root.appendingPathComponent(book.chapters[chapter])
             let access = root
+            coordinator.asked = file
             WebGuard.load(view) { web in
                 _ = web.loadFileURL(file, allowingReadAccessTo: access)
             }
@@ -143,6 +144,8 @@ private struct EpubPage: UIViewRepresentable {
         var parent: EpubPage
         var shown = -1
         var styled = 0
+        /// The chapter the web view was last told to show.
+        var asked: URL?
 
         init(_ parent: EpubPage) {
             self.parent = parent
@@ -192,7 +195,10 @@ private struct EpubPage: UIViewRepresentable {
                     }
                 }
             }
-            decisionHandler(.allow)
+            // No file is gone to but the chapter asked for and the book's own files. (WebKit turns the
+            // others away by itself: the web view was given the book's folder only.)
+            let own: Bool = url == asked || WebFiles.holds(parent.root, url)
+            decisionHandler(own ? .allow : .cancel)
         }
     }
 }

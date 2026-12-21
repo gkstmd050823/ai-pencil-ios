@@ -819,6 +819,14 @@ struct ReaderView: View {
         session.attach(title: doc.title, pdfURL: library.pdfURL(for: doc.id), folder: folder, controller: controller)
         bookmarks = BookmarkStore(folder: folder).load()
         reloadToken = UUID()
+        warnIfPagesUnsettled()
+    }
+
+    /// What is written on the pages could not all be given its new page numbers (no room left on the iPad,
+    /// most likely): said, with what puts it right.
+    private func warnIfPagesUnsettled() {
+        guard errorText == nil, PageMoves.unfinished(in: folder) else { return }
+        errorText = "쪽 번호를 바꾸다가 멈췄어요. 필기가 다른 쪽에 보일 수 있어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열면 이어서 옮겨요."
     }
 
     /// Says for a few seconds that pages were added or deleted, with a way to take it back.
@@ -990,6 +998,7 @@ struct ReaderView: View {
             session.attach(title: doc.title, pdfURL: library.pdfURL(for: doc.id), folder: folder, controller: controller)
             bookmarks = BookmarkStore(folder: folder).load()
             reloadToken = UUID()
+            warnIfPagesUnsettled()
         }
     }
 

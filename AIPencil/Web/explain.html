@@ -7,11 +7,11 @@
 <style>
   :root {
     --text: #1b1b1f; --muted: #6a6a72; --line: #e2e0db; --code-bg: #f3f2ee;
-    --accent: #5b4be0; --bubble: #ece9ff; --bubble-text: #21166e; --note-bg: #f6f5f2;
+    --accent: #0a8c85; --bubble: #eeede9; --bubble-text: #1b1b1f; --note-bg: #f6f5f2;
   }
   :root.dark {
     --text: #ececf0; --muted: #a2a2ac; --line: #303036; --code-bg: #26262a;
-    --accent: #afa2ff; --bubble: #372e86; --bubble-text: #e7e2ff; --note-bg: #232326;
+    --accent: #46cdc3; --bubble: #2e2e33; --bubble-text: #ececf0; --note-bg: #232326;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; padding: 0; background: transparent; }
@@ -88,12 +88,22 @@
   // Code first so math inside code is left alone, then display math, then inline math.
   var TOKENS = /(```[\s\S]*?(?:```|$))|(`[^`\n]*`)|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?\$(?!\d))/g;
 
+  // An answer is laid out afresh each time more of it has arrived, and the formulas were the slow part
+  // of that: each was set again every time, though it had not changed. What a formula came out as is kept.
+  var mathKept = new Map();
   function renderMath(tex, display) {
+    var key = (display ? 'd' : 'i') + tex;
+    var kept = mathKept.get(key);
+    if (kept !== undefined) return kept;
+    var html;
     try {
-      return katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' });
+      html = katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore', output: 'html' });
     } catch (e) {
-      return '<code>' + esc(tex) + '</code>';
+      html = '<code>' + esc(tex) + '</code>';
     }
+    if (mathKept.size > 3000) mathKept.clear();
+    mathKept.set(key, html);
+    return html;
   }
 
   // While an answer is still arriving, a formula may be half written. Hold it back until it closes.
@@ -109,6 +119,8 @@
   function renderMarkdown(src, streaming) {
     if (streaming) src = trimOpenMath(src);
     var math = [];
+    // (Letters and figures only, which Markdown leaves as they are.)
+    var tag = 'MATH' + (Math.random().toString(36) + '00000000').slice(2, 10).toUpperCase() + 'T';
     var text = src.replace(TOKENS, function (m, fence, code, dd, bracket, paren, inline) {
       if (fence || code) return m;
       var tex, display;
@@ -120,11 +132,11 @@
         tex = inline.slice(1, -1); display = false;
       }
       math.push(renderMath(tex.trim(), display));
-      return (display ? '\n\nMATHTOKEN' : 'MATHTOKEN') + (math.length - 1) + (display ? 'X\n\n' : 'X');
+      return (display ? '\n\n' + tag : tag) + (math.length - 1) + (display ? 'X\n\n' : 'X');
     });
     var html = marked.parse(text);
-    html = html.replace(/<p>MATHTOKEN(\d+)X<\/p>/g, function (_, i) { return math[+i]; });
-    html = html.replace(/MATHTOKEN(\d+)X/g, function (_, i) { return math[+i]; });
+    html = html.replace(new RegExp('<p>' + tag + '(\\d+)X</p>', 'g'), function (_, i) { return math[+i]; });
+    html = html.replace(new RegExp(tag + '(\\d+)X', 'g'), function (_, i) { return math[+i]; });
     return html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, '</table></div>');
   }
 
@@ -133,6 +145,14 @@
   // a size that can still be read; one too wide even then is scrolled as before, and fades out at
   // the edge it runs past, so that it is seen to go on.
   var SMALLEST = 0.62;
+  // A formula made smaller is no longer the same as one newly laid out, and what is the same is what
+  // tells whether a paragraph has to be put into the page again (see put): the paragraph it stands in
+  // keeps a copy of itself as it came, to be told by.
+  function asItCame(box) {
+    var top = box;
+    while (top.parentNode && !(top.parentNode.classList && top.parentNode.classList.contains('turn'))) top = top.parentNode;
+    if (top.parentNode && !top._was) top._was = top.cloneNode(true);
+  }
   function fitMath() {
     var all = document.querySelectorAll('.katex-display');
     for (var i = 0; i < all.length; i++) {
@@ -142,10 +162,13 @@
       box._room = room;
       var inner = box.querySelector('.katex');
       if (!inner) continue;
-      inner.style.fontSize = '';
-      box.classList.remove('runs-on');
+      // (Only where there is something to take back: a formula left untouched stays the same as one
+      // newly laid out, and so is not put into the page again.)
+      if (inner.style.fontSize) inner.style.fontSize = '';
+      if (box.classList.contains('runs-on')) box.classList.remove('runs-on');
       var wide = box.scrollWidth;
       if (wide <= room + 1) continue;
+      asItCame(box);
       var by = Math.max(SMALLEST, (room - 2) / wide);
       inner.style.fontSize = (1.06 * by).toFixed(3) + 'em';
       if (box.scrollWidth > room + 1) box.classList.add('runs-on');
@@ -162,6 +185,31 @@
   if (document.fonts) {
     if (document.fonts.ready) document.fonts.ready.then(fitMathAnew);
     if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', fitMathAnew);
+  }
+
+  // More of an answer arrives many times a second. Putting the whole of it into the page anew each time
+  // made the page lay all of it out again, so each time took longer the longer the answer had become.
+  // The paragraphs at its top that are the same as before are left as they are now, and only what comes
+  // after them is put in: while an answer arrives that is its last paragraph or two.
+  function put(node, html) {
+    var holder = document.createElement('template');
+    holder.innerHTML = html;
+    var fresh = holder.content;
+    var old = node.firstChild;
+    var now = fresh.firstChild;
+    // (A paragraph with a formula that was made smaller to fit is told by what it was before that.)
+    while (old && now && (old._was || old).isEqualNode(now)) {
+      var next = now.nextSibling;
+      fresh.removeChild(now);
+      old = old.nextSibling;
+      now = next;
+    }
+    while (old) {
+      var gone = old;
+      old = old.nextSibling;
+      node.removeChild(gone);
+    }
+    node.appendChild(fresh);
   }
 
   var lastCount = 0;
@@ -186,7 +234,7 @@
       if (t.user) {
         node.textContent = t.text;
       } else {
-        node.innerHTML = renderMarkdown(t.text, streamingThis);
+        put(node, renderMarkdown(t.text, streamingThis));
         if (streamingThis) {
           var last = node.lastElementChild;
           while (last && last.lastElementChild && /^(UL|OL|LI|BLOCKQUOTE)$/.test(last.tagName)) last = last.lastElementChild;

@@ -14,6 +14,9 @@ import Foundation
 ///
 /// What it does not cover: the PDF and the list of added pages are written just before the note is, and
 /// a stop between the two leaves the pages changed and the writing not yet moved.
+///
+/// A step the disk refuses (no room left) stops the change where it is, to be taken up again later; no
+/// other change of pages is begun in the document until it has been ([ready]).
 struct PageMoves: Codable {
     /// Each page that takes another number: the number it had, and the number it has from now on.
     var pairs: [[Int]]
@@ -42,38 +45,71 @@ struct PageMoves: Codable {
 
     private struct Stopped: Error {}
 
-    /// For the checks only: how many changes to the disk are made before the work is stopped.
+    /// A change to the disk that could not be made (no room left on the iPad, most likely). The work
+    /// stops there, with the note left where it is: every step looks before it changes anything, so
+    /// the change is finished by taking it up again, when the app next starts or before the next change
+    /// of pages. (Until 0.28.4 a step that failed was passed over, and the steps after it were done as
+    /// if it had not: handwriting that could not be moved aside was then written over.)
+    private struct Failed: Error {
+        let what: String
+    }
+
+    /// For the checks only: how many changes to the disk are made before the work is stopped, and
+    /// whether it is stopped as an app is that is ended, or as by a change that the disk refuses.
     private static var stopAfter: Int?
+    private static var stopFailing = false
     private static var changes = 0
     /// Whether the last change was stopped by the checks before it was done.
     private(set) static var wasStopped = false
 
-    /// For the checks only: the next change is stopped after [count] changes to the disk; nil, not at all.
-    static func stop(after count: Int?) {
+    /// For the checks only: the next change is stopped after [count] changes to the disk; nil, not at
+    /// all. With [failing], the change after those is refused instead, as a full disk refuses one.
+    static func stop(after count: Int?, failing: Bool = false) {
         stopAfter = count
+        stopFailing = failing
         changes = 0
         wasStopped = false
     }
 
     private static func tick() throws {
         guard let limit = stopAfter else { return }
-        if changes >= limit { throw Stopped() }
+        if changes >= limit {
+            wasStopped = true
+            if stopFailing { throw Failed(what: "refused by the check") }
+            throw Stopped()
+        }
         changes += 1
     }
 
-    private static func move(_ from: URL, _ to: URL) throws {
+    /// One change to the disk: counted for the checks, and a change that cannot be made stops the work.
+    private static func change(_ what: String, _ work: () throws -> Void) throws {
         try tick()
-        try? FileManager.default.moveItem(at: from, to: to)
+        do {
+            try work()
+        } catch {
+            throw Failed(what: what + ": " + error.localizedDescription)
+        }
+    }
+
+    private static func move(_ from: URL, _ to: URL) throws {
+        try change("move " + from.lastPathComponent + " to " + to.lastPathComponent) {
+            try FileManager.default.moveItem(at: from, to: to)
+        }
     }
 
     private static func remove(_ url: URL) throws {
-        try tick()
-        try? FileManager.default.removeItem(at: url)
+        try change("remove " + url.lastPathComponent) {
+            // (Gone already is as good as removed.)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     private static func put(_ data: Data, _ url: URL) throws {
-        try tick()
-        try? data.write(to: url, options: .atomic)
+        try change("write " + url.lastPathComponent) {
+            try data.write(to: url, options: .atomic)
+        }
     }
 
     private func write(in folder: URL) throws {
@@ -81,19 +117,58 @@ struct PageMoves: Codable {
         try Self.put(data, Self.journal(in: folder))
     }
 
+    // MARK: a change that could not be finished
+
+    private static let lock = NSLock()
+    /// The folders in which a change was left unfinished since the app started, with no note written.
+    private static var troubled = Set<String>()
+
+    private static func setTroubled(_ folder: URL, _ value: Bool) {
+        lock.lock()
+        if value {
+            troubled.insert(folder.path)
+        } else {
+            troubled.remove(folder.path)
+        }
+        lock.unlock()
+    }
+
+    /// Whether a change of page numbers was begun in this document and not finished.
+    static func unfinished(in folder: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: journal(in: folder).path) { return true }
+        lock.lock()
+        let left: Bool = troubled.contains(folder.path)
+        lock.unlock()
+        return left
+    }
+
+    /// Asked before the pages of a document are changed: a change left unfinished is finished first, and
+    /// false is said when it still cannot be. (A new change begun over an unfinished one would write
+    /// its note over the other's, and what was halfway would stay there.)
+    static func ready(in folder: URL) -> Bool {
+        let url = journal(in: folder)
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        recover(in: folder, strays: false)
+        let left: Bool = FileManager.default.fileExists(atPath: url.path)
+        if left { DebugLog.write("pages: a change of page numbers is still unfinished; no other is begun") }
+        return !left
+    }
+
     // MARK: the changes
 
     /// Gives pages new numbers: [map] says, for each page that moves, the number it has from now on.
     /// What is written on the pages [gone] is put away first (the folder "removed" is there already);
-    /// what was put away of the pages [back] is brought back after.
-    static func carryOut(_ map: [Int: Int], gone: [Int] = [], back: [Int] = [], in folder: URL) {
+    /// what was put away of the pages [back] is brought back after. False when it could not be finished
+    /// (see [unfinished]).
+    @discardableResult
+    static func carryOut(_ map: [Int: Int], gone: [Int] = [], back: [Int] = [], in folder: URL) -> Bool {
         rescueStrays(in: folder)
         var pairs: [[Int]] = []
         for (old, new) in map where old != new {
             pairs.append([old, new])
         }
         pairs.sort { $0[0] < $1[0] }
-        if pairs.isEmpty && gone.isEmpty && back.isEmpty { return }
+        if pairs.isEmpty && gone.isEmpty && back.isEmpty { return true }
         var formulas: [String: Int] = [:]
         for item in MathStore(folder: folder).load() {
             formulas[item.id.uuidString] = item.page
@@ -104,13 +179,14 @@ struct PageMoves: Codable {
         }
         let marks: [Int] = BookmarkStore(folder: folder).load()
         var moves = PageMoves(pairs: pairs, gone: gone.sorted(), back: back.sorted(), formulas: formulas, questions: questions, marks: marks)
-        run(&moves, in: folder, fresh: true)
+        return run(&moves, in: folder, fresh: true)
     }
 
     /// After [count] pages were put in at [index] of a document that had [pageCount] pages: everything
     /// written on that page and on later ones moves that many pages later.
-    static func shift(from index: Int, pageCount: Int, by count: Int = 1, in folder: URL) {
-        guard count > 0, index >= 0 else { return }
+    @discardableResult
+    static func shift(from index: Int, pageCount: Int, by count: Int = 1, in folder: URL) -> Bool {
+        guard count > 0, index >= 0 else { return true }
         // (Up to the last page anything is written on, should that be past the pages there are.)
         var last = pageCount - 1
         for item in MathStore(folder: folder).load() {
@@ -122,12 +198,12 @@ struct PageMoves: Codable {
         for page in BookmarkStore(folder: folder).load() {
             last = max(last, page)
         }
-        guard index <= last else { return }
+        guard index <= last else { return true }
         var map: [Int: Int] = [:]
         for page in index...last {
             map[page] = page + count
         }
-        carryOut(map, in: folder)
+        return carryOut(map, in: folder)
     }
 
     /// Takes up a change that was left halfway, if there is one. With [strays], handwriting that an
@@ -180,19 +256,44 @@ struct PageMoves: Codable {
         return found
     }
 
-    private static func run(_ moves: inout PageMoves, in folder: URL, fresh: Bool) {
+    @discardableResult
+    private static func run(_ moves: inout PageMoves, in folder: URL, fresh: Bool) -> Bool {
+        // Whether the note of the change is on disk.
+        var noted = !fresh
         do {
-            if fresh { try moves.write(in: folder) }
-            try moves.finish(in: folder)
+            if fresh {
+                do {
+                    try moves.write(in: folder)
+                    noted = true
+                } catch let failed as Failed {
+                    // The pages themselves are changed already, so the writing has to follow them all
+                    // the same: without the note, as before there were notes, and stopping at the first
+                    // step that cannot be done.
+                    DebugLog.write("pages: the note of a change of page numbers could not be written (\(failed.what)); the change is made without it")
+                }
+            }
+            try moves.finish(in: folder, noted: noted)
+            setTroubled(folder, false)
+            return true
+        } catch is Stopped {
+            // (The checks, stopping it as an app is stopped that is ended.)
+            return false
         } catch {
-            // (Only the checks stop it: nothing else here throws.)
-            wasStopped = true
+            let why: String = (error as? Failed)?.what ?? error.localizedDescription
+            DebugLog.write("pages: a change of page numbers could not be finished (\(why)), stage \(moves.stage); it is taken up again when the app next starts")
+            Diagnostics.shared.step("page numbers left halfway")
+            if !noted, let data = try? JSONEncoder().encode(moves) {
+                // (With how far it had come, so that it can be taken up from there.)
+                noted = (try? data.write(to: journal(in: folder), options: .atomic)) != nil
+            }
+            setTroubled(folder, !noted)
+            return false
         }
     }
 
     // MARK: the steps
 
-    private mutating func finish(in folder: URL) throws {
+    private mutating func finish(in folder: URL, noted: Bool) throws {
         let fm = FileManager.default
         let drawings = DrawingStore(folder: folder)
         let kept = PageEdits.stash(in: folder)
@@ -220,7 +321,7 @@ struct PageMoves: Codable {
                 if there && !moved { try Self.move(from, aside) }
             }
             stage = 1
-            try write(in: folder)
+            if noted { try write(in: folder) }
         }
         if stage == 1 {
             for pair in pairs where pair.count == 2 {
@@ -235,13 +336,13 @@ struct PageMoves: Codable {
             try placeQuestions(map, goneSet, folder: folder, kept: kept)
             if !back.isEmpty {
                 stage = 2
-                try write(in: folder)
+                if noted { try write(in: folder) }
             }
         }
         if stage == 2, fm.fileExists(atPath: kept.path) {
             try putBack(folder: folder, kept: kept)
         }
-        try Self.remove(Self.journal(in: folder))
+        if noted { try Self.remove(Self.journal(in: folder)) }
     }
 
     /// Formulas: those of the deleted pages are put away, the others take their new page. One file
@@ -266,8 +367,7 @@ struct PageMoves: Codable {
             try Self.put(data, kept.appendingPathComponent("math.json"))
         }
         if staying != now {
-            try Self.tick()
-            store.save(staying)
+            try Self.change("write the formulas") { try store.write(staying) }
         }
     }
 
@@ -285,8 +385,7 @@ struct PageMoves: Codable {
         }
         staying.sort()
         if staying != store.load() {
-            try Self.tick()
-            store.save(staying)
+            try Self.change("write the bookmarks") { try store.write(staying) }
         }
     }
 
@@ -301,7 +400,10 @@ struct PageMoves: Codable {
         for (key, was) in questions where goneSet.contains(was) {
             guard let id = UUID(uuidString: key) else { continue }
             for file in store.files(id) where fm.fileExists(atPath: file.path) {
-                try Self.move(file, kept.appendingPathComponent(file.lastPathComponent))
+                let to = kept.appendingPathComponent(file.lastPathComponent)
+                // (One of the same name put away before is older than the one still here.)
+                if fm.fileExists(atPath: to.path) { try Self.remove(to) }
+                try Self.move(file, to)
             }
         }
         for question in store.load() {
@@ -309,8 +411,7 @@ struct PageMoves: Codable {
             if question.page == new { continue }
             var placed = question
             placed.page = new
-            try Self.tick()
-            store.save(placed)
+            try Self.change("write a question") { try store.write(placed) }
         }
     }
 
@@ -334,8 +435,8 @@ struct PageMoves: Codable {
             let missing: [MathItem] = were.filter { !have.contains($0.id) }
             if !missing.isEmpty {
                 all.append(contentsOf: missing)
-                try Self.tick()
-                store.save(all)
+                let whole: [MathItem] = all
+                try Self.change("write the formulas put back") { try store.write(whole) }
             }
             try Self.remove(mathURL)
         }
@@ -346,8 +447,7 @@ struct PageMoves: Codable {
             let now: [Int] = store.load()
             let both: [Int] = Array(Set(now).union(were)).sorted()
             if both != now {
-                try Self.tick()
-                store.save(both)
+                try Self.change("write the bookmarks put back") { try store.write(both) }
             }
             try Self.remove(marksURL)
         }

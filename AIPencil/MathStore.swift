@@ -49,10 +49,17 @@ struct MathStore {
     }
 
     func save(_ items: [MathItem]) {
+        try? write(items)
+    }
+
+    /// The same, saying so when the list could not be written.
+    func write(_ items: [MathItem]) throws {
         if items.isEmpty {
-            try? FileManager.default.removeItem(at: indexURL)
-        } else if let data = try? JSONEncoder().encode(items) {
-            try? data.write(to: indexURL, options: .atomic)
+            if FileManager.default.fileExists(atPath: indexURL.path) {
+                try FileManager.default.removeItem(at: indexURL)
+            }
+        } else {
+            try JSONEncoder().encode(items).write(to: indexURL, options: .atomic)
         }
     }
 }

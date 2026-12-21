@@ -109,25 +109,37 @@ enum KeyStore {
         return nil
     }
 
-    /// Hands back false when the key could be kept nowhere.
+    /// Hands back false when the key could be kept nowhere. The key kept before is let go of only once
+    /// the new one is kept: it is changed where it lies, or added when there is none. (Until 0.28.4 the
+    /// old key was deleted first, and was gone when the new one could then be kept nowhere.)
     @discardableResult
     static func save(_ key: String) -> Bool {
-        delete()
-        var add = query
-        add[kSecValueData as String] = Data(key.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
+        let data = Data(key.utf8)
+        let change: [String: Any] = [kSecValueData as String: data]
+        var status: OSStatus = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
         DebugLog.write("key: keychain status \(status)")
-        if status == errSecSuccess { return true }
+        if status == errSecSuccess {
+            // (A key kept in the file by an earlier try is not left lying beside it.)
+            try? FileManager.default.removeItem(at: fileURL)
+            return true
+        }
         do {
             var url = fileURL
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // (Readable only while the iPad is unlocked: the key is read when a question is asked, never
             // behind a locked screen.)
-            try Data(key.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)
+            // (The keychain is read first: an older key left in it would be the one read.)
+            _ = SecItemDelete(query as CFDictionary)
             return true
         } catch {
             return false

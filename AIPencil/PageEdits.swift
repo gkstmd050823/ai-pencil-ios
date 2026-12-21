@@ -14,11 +14,14 @@ struct PageRemoval: Equatable {
 enum PageEditError: LocalizedError {
     case lastPage
     case cannotRewrite
+    /// An earlier change of page numbers is still unfinished (see [PageMoves.ready]).
+    case unsettled
 
     var errorDescription: String? {
         switch self {
         case .lastPage: return "문서에는 쪽이 하나는 남아 있어야 해요."
         case .cannotRewrite: return "이 쪽은 지울 수 없어요. 문서가 암호로 잠겨 있거나 손상됐을 수 있어요."
+        case .unsettled: return "앞서 쪽 번호를 바꾸던 일이 끝나지 않았어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열어 주세요."
         }
     }
 }
@@ -55,6 +58,7 @@ enum PageEdits {
     /// pages there were. Nothing of the document may be open meanwhile.
     static func delete(_ indices: [Int], pdfURL: URL, folder: URL) throws -> (pages: [Int], before: Int) {
         let fm = FileManager.default
+        guard PageMoves.ready(in: folder) else { throw PageEditError.unsettled }
         guard let own = PDFDocument(url: pdfURL)?.pageCount, own > 0 else { throw ImportError.unreadable }
         let list = DocFile.addedPages(of: pdfURL)
         let layout = DocFile.layout(list, ownCount: own)
@@ -141,7 +145,7 @@ enum PageEdits {
     static func restore(pages gone: [Int], before: Int, pdfURL: URL, folder: URL) -> Bool {
         let fm = FileManager.default
         let kept = stash(in: folder)
-        guard fm.fileExists(atPath: kept.path) else { return false }
+        guard fm.fileExists(atPath: kept.path), PageMoves.ready(in: folder) else { return false }
         let oldPDF = kept.appendingPathComponent("document.pdf")
         if fm.fileExists(atPath: oldPDF.path) {
             let aside = pdfURL.deletingLastPathComponent().appendingPathComponent("document.old.pdf")
@@ -410,6 +414,7 @@ enum PageCheck {
         try? fm.removeItem(at: folder)
         stoppedHalfway(onSecond, onFourth, whole: whole)
         strays(onSecond, onFourth)
+        shelf()
         DebugLog.write("page check: done, \(failed) failed")
     }
 
@@ -421,9 +426,14 @@ enum PageCheck {
     /// more), and [right] says whether the document is as it should be: it is told whether the note of
     /// the change had been written when it was stopped (if not, nothing may have moved). Says how many
     /// stops there were and which of them came out wrong.
+    ///
+    /// With [failing] the change is not stopped as an app is that is ended: the disk refuses the next
+    /// change instead (as it does when it is full). The change must then be left with its note, known
+    /// to be unfinished, and finished by being taken up again.
     private static func stops(
         _ onSecond: Question,
         _ onFourth: Question,
+        failing: Bool = false,
         prepare: (URL, URL) -> Void,
         change: (URL, URL) -> Void,
         right: (URL, URL, Bool) -> Bool
@@ -434,7 +444,7 @@ enum PageCheck {
         for limit in 0..<120 {
             guard let made = makeUp(onSecond, onFourth) else { return (count, [-1]) }
             prepare(made.folder, made.pdfURL)
-            PageMoves.stop(after: limit)
+            PageMoves.stop(after: limit, failing: failing)
             change(made.folder, made.pdfURL)
             let stopped: Bool = PageMoves.wasStopped
             PageMoves.stop(after: nil)
@@ -445,13 +455,16 @@ enum PageCheck {
             }
             count += 1
             let noted: Bool = fm.fileExists(atPath: PageMoves.journal(in: made.folder).path)
+            // (A change the disk refused is always left with its note, and is known to be unfinished.)
+            let told: Bool = !failing || (noted && PageMoves.unfinished(in: made.folder))
             PageMoves.stop(after: 1)
             PageMoves.recover(in: made.folder)
             PageMoves.stop(after: nil)
             PageMoves.recover(in: made.folder)
             let noteGone: Bool = !fm.fileExists(atPath: PageMoves.journal(in: made.folder).path)
+            let settled: Bool = !PageMoves.unfinished(in: made.folder)
             let good: Bool = right(made.folder, made.pdfURL, noted)
-            if !(noteGone && good) { wrong.append(limit) }
+            if !(noteGone && good && told && settled) { wrong.append(limit) }
             try? fm.removeItem(at: made.folder)
         }
         return (count, wrong)
@@ -464,9 +477,7 @@ enum PageCheck {
         let afterRest = "q4@2 b@3 marks 2"
 
         // The second page deleted.
-        let deleting = stops(onSecond, onFourth, prepare: { _, _ in }, change: { folder, pdfURL in
-            _ = try? PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
-        }, right: { folder, _, noted in
+        let deletedRight: (URL, URL, Bool) -> Bool = { folder, _, noted in
             let found: [Int] = lines(folder, 5)
             let others: String = rest(folder, second)
             if !noted { return found == allLines && others == whole }
@@ -477,9 +488,31 @@ enum PageCheck {
             let left: [String] = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
             let behind: Int = left.filter { $0.hasPrefix("qa-\(second.uuidString)") }.count
             return found == [1, 9, 3, 4, 0] && others == afterRest && asked == 2 && behind == 0
-        })
+        }
+        let deleting = stops(onSecond, onFourth, prepare: { _, _ in }, change: { folder, pdfURL in
+            _ = try? PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
+        }, right: deletedRight)
         let deletingRight: Bool = deleting.count >= 10 && deleting.wrong.isEmpty
         note("deleting, stopped at each of \(deleting.count) steps and taken up again", deletingRight, "wrong after stop \(deleting.wrong)")
+
+        // The same with each change refused by the disk in turn, as a full disk refuses it.
+        let refusing = stops(onSecond, onFourth, failing: true, prepare: { _, _ in }, change: { folder, pdfURL in
+            _ = try? PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
+        }, right: deletedRight)
+        let refusingRight: Bool = refusing.count >= 10 && refusing.wrong.isEmpty
+        note("deleting, each of \(refusing.count) steps refused by the disk in turn: left with its note, and finished after", refusingRight, "wrong after step \(refusing.wrong)")
+
+        // A change left unfinished is finished before another is begun in the document.
+        if let made = makeUp(onSecond, onFourth) {
+            PageMoves.stop(after: 4, failing: true)
+            _ = try? PageEdits.delete([1], pdfURL: made.pdfURL, folder: made.folder)
+            PageMoves.stop(after: nil)
+            let left: Bool = PageMoves.unfinished(in: made.folder)
+            let ready: Bool = PageMoves.ready(in: made.folder)
+            let finished: Bool = deletedRight(made.folder, made.pdfURL, true) && !PageMoves.unfinished(in: made.folder)
+            note("a change left unfinished is finished before the next is begun", left && ready && finished)
+            try? fm.removeItem(at: made.folder)
+        }
 
         // The page put back, with something written since on what was the second page meanwhile.
         let puttingBack = stops(onSecond, onFourth, prepare: { folder, pdfURL in
@@ -511,6 +544,75 @@ enum PageCheck {
         })
         let puttingInRight: Bool = puttingIn.count >= 10 && puttingIn.wrong.isEmpty
         note("putting pages in, stopped at each of \(puttingIn.count) steps and taken up again", puttingInRight, "wrong after stop \(puttingIn.wrong)")
+    }
+
+    // MARK: the shelf's list
+
+    /// The list of documents read when the app starts: one that cannot be read is not taken for an empty
+    /// shelf (and written over). A copy of it is kept, what can be read of it is read, and the documents
+    /// on no list are found by their folders.
+    private static func shelf() {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("shelf-check-\(UUID().uuidString)", isDirectory: true)
+        let first = UUID()
+        let second = UUID()
+        for id in [first, second] {
+            let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? sample(1).write(to: folder.appendingPathComponent("document.pdf"))
+        }
+        let index = root.appendingPathComponent("index.json")
+        let one = "{\"id\":\"\(first.uuidString)\",\"title\":\"one\",\"pageCount\":1,\"addedAt\":0}"
+        let two = "{\"id\":\"\(second.uuidString)\",\"title\":\"two\",\"pageCount\":1,\"addedAt\":0}"
+        let nameless = "{\"id\":\"\(second.uuidString)\",\"pageCount\":1,\"addedAt\":0}"
+        let elsewhere = "{\"id\":\"\(first.uuidString)\",\"title\":\"one\",\"pageCount\":1,\"addedAt\":0,\"folder\":\"\(UUID().uuidString)\"}"
+        func copies() -> Int {
+            let names: [String] = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+            return names.filter { $0.hasPrefix("index.unreadable-") }.count
+        }
+        func put(_ words: String) {
+            try? Data(words.utf8).write(to: index, options: .atomic)
+        }
+
+        put("[" + one + "," + two + "]")
+        let whole: Library.Shelf = Library.readShelf(root: root)
+        let wholeTitles: [String] = whole.docs.map { $0.title }
+        let wholeListed: Bool = wholeTitles == ["one", "two"]
+        let wholeUntouched: Bool = !whole.mended && copies() == 0
+        note("shelf: a list that can be read is taken as it is", wholeListed && wholeUntouched, wholeTitles.joined(separator: " | "))
+
+        put("[" + one + "," + nameless + "]")
+        let part: Library.Shelf = Library.readShelf(root: root)
+        let partTitles: [String] = part.docs.map { $0.title }
+        let partListed: Bool = partTitles == ["one", "되찾은 문서 1"]
+        let partSame: Bool = part.docs.count == 2 && part.docs[1].id == second
+        let partMended: Bool = part.mended && part.found == 1
+        let partCopied: Bool = copies() == 1
+        note("shelf: an entry that cannot be read: the others are kept, and its document is found by its folder", partListed && partSame && partMended && partCopied, partTitles.joined(separator: " | "))
+
+        put("{{{ not a list")
+        let none: Library.Shelf = Library.readShelf(root: root)
+        let noneIDs: Set<UUID> = Set(none.docs.map { $0.id })
+        let wanted: Set<UUID> = [first, second]
+        let noneFound: Bool = noneIDs == wanted && none.found == 2
+        let noneCopied: Bool = none.mended && copies() >= 1
+        note("shelf: a list that cannot be read at all: every document is found by its folder", noneFound && noneCopied, "\(none.docs.count) documents, \(copies()) copies")
+
+        try? fm.removeItem(at: index)
+        let gone: Library.Shelf = Library.readShelf(root: root)
+        let goneFound: Bool = gone.docs.count == 2 && gone.found == 2
+        note("shelf: no list, and documents there: found by their folders", goneFound && gone.mended)
+
+        put("[" + elsewhere + "," + two + "]")
+        let lost: Library.Shelf = Library.readShelf(root: root)
+        let onShelf: Bool = lost.docs.count == 2 && lost.docs[0].folder == nil
+        let lostMended: Bool = lost.mended && lost.found == 0
+        note("shelf: a document in a folder that is not there lies on the shelf itself", onShelf && lostMended)
+
+        try? fm.removeItem(at: root)
+        let empty: Library.Shelf = Library.readShelf(root: root)
+        let nothing: Bool = empty.docs.isEmpty && !empty.mended
+        note("shelf: nothing there at all is an empty shelf", nothing)
     }
 
     /// Handwriting an older version of the app left on its way to a page, with no note of the move.

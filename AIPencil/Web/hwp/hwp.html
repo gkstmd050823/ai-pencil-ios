@@ -27,6 +27,25 @@ globalThis.measureTextWidth = (font, text) => {
   return ctx.measureText(text).width;
 };
 
+// A page as rhwp drew it, made into elements that are in no page yet (so nothing in them is fetched or
+// run), with whatever could run a script taken out: the file being drawn is a stranger's, and what is
+// drawn of it is only ever to be looked at.
+function harmless(svg) {
+  const holder = document.createElement('template');
+  holder.innerHTML = svg;
+  for (const node of holder.content.querySelectorAll('script, iframe, object, embed, link, meta, base')) node.remove();
+  for (const node of holder.content.querySelectorAll('*')) {
+    for (const attribute of Array.from(node.attributes)) {
+      const name = attribute.name.toLowerCase();
+      const value = attribute.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+      const runs = name.startsWith('on');
+      const leads = (name === 'href' || name === 'xlink:href' || name === 'src') && value.startsWith('javascript:');
+      if (runs || leads) node.removeAttribute(attribute.name);
+    }
+  }
+  return holder.content;
+}
+
 window.convertHwp = async (url) => {
   window.hwpState = 'working';
   try {
@@ -41,7 +60,7 @@ window.convertHwp = async (url) => {
     for (let i = 0; i < count; i++) {
       const box = document.createElement('div');
       box.className = 'slide';
-      box.innerHTML = doc.renderPageSvg(i);
+      box.appendChild(harmless(doc.renderPageSvg(i)));
       const svg = box.querySelector('svg');
       if (!svg) continue;
       // The page's size, from the picture itself.

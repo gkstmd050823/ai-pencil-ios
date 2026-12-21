@@ -14,10 +14,17 @@ struct BookmarkStore {
     }
 
     func save(_ pages: [Int]) {
+        try? write(pages)
+    }
+
+    /// The same, saying so when the list could not be written.
+    func write(_ pages: [Int]) throws {
         if pages.isEmpty {
-            try? FileManager.default.removeItem(at: url)
-        } else if let data = try? JSONEncoder().encode(pages.sorted()) {
-            try? data.write(to: url, options: .atomic)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } else {
+            try JSONEncoder().encode(pages.sorted()).write(to: url, options: .atomic)
         }
     }
 }

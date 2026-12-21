@@ -18,9 +18,16 @@ final class TestRecorder: ObservableObject {
 
     @Published private(set) var recording = false
 
-    /// Read from wherever something is noted; true while notes are being taken.
-    private(set) var isOn = false
+    /// Read from wherever something is noted, on whatever thread; true while notes are being taken.
+    var isOn: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return on
+    }
+
     private let lock = NSLock()
+    /// These three are read and written under the lock: notes come from threads other than the main one.
+    private var on = false
     private var lines: [String] = []
     private var began: CFTimeInterval = 0
     private var startedAt = Date()
@@ -33,12 +40,19 @@ final class TestRecorder: ObservableObject {
 
     /// Something the app did, noted with its moment while notes are being taken. Cheap to call when none are.
     func note(_ line: String) {
-        guard isOn else { return }
-        let stamp = String(format: "[%8.3f ", CACurrentMediaTime() - began)
         lock.lock()
-        // (An hour of busy notes at most; past that the oldest go.)
-        if lines.count > 40_000 { lines.removeFirst(10_000) }
-        lines.append(stamp + clock.string(from: Date()) + "] " + line)
+        let taking: Bool = on
+        let since: CFTimeInterval = began
+        lock.unlock()
+        guard taking else { return }
+        let stamp = String(format: "[%8.3f ", CACurrentMediaTime() - since)
+        let text: String = stamp + clock.string(from: Date()) + "] " + line
+        lock.lock()
+        if on {
+            // (An hour of busy notes at most; past that the oldest go.)
+            if lines.count > 40_000 { lines.removeFirst(10_000) }
+            lines.append(text)
+        }
         lock.unlock()
     }
 
@@ -46,10 +60,10 @@ final class TestRecorder: ObservableObject {
         guard !recording else { return }
         lock.lock()
         lines = []
-        lock.unlock()
         began = CACurrentMediaTime()
+        on = true
+        lock.unlock()
         startedAt = Date()
-        isOn = true
         recording = true
         note("notes begin (the mark at the top of the screen appears now)")
         Diagnostics.shared.step("test notes begin")
@@ -59,10 +73,10 @@ final class TestRecorder: ObservableObject {
     func stop() {
         guard recording else { return }
         note("notes end")
-        let lasted = CACurrentMediaTime() - began
-        isOn = false
         recording = false
         lock.lock()
+        let lasted = CACurrentMediaTime() - began
+        on = false
         let timeline = lines
         lines = []
         lock.unlock()

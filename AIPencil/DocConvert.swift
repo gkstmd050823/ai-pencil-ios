@@ -119,25 +119,38 @@ struct ZipFile {
         entries = list
     }
 
+    /// The most one part of a file may unfold to. (It is unfolded in memory, all at once: a part that
+    /// says it is larger than any part of a book is, is left out.)
+    static let largest = 256_000_000
+
     func read(_ entry: Entry) -> Data? {
         let head = entry.offset
         guard head + 30 <= data.count, ZipFile.u32(data, head) == 0x0403_4B50 else { return nil }
         let start = head + 30 + ZipFile.u16(data, head + 26) + ZipFile.u16(data, head + 28)
-        guard entry.packed >= 0, start + entry.packed <= data.count else { return nil }
-        let from = data.startIndex + start
-        let body = data.subdata(in: from..<(from + entry.packed))
-        if entry.method == 0 { return body }
-        guard entry.method == 8, entry.size <= 400_000_000 else { return nil }
+        let packed = entry.packed
+        guard packed >= 0, start + packed <= data.count else { return nil }
+        if entry.method == 0 {
+            guard packed <= ZipFile.largest else { return nil }
+            let from = data.startIndex + start
+            return data.subdata(in: from..<(from + packed))
+        }
+        guard entry.method == 8, entry.size >= 0, entry.size <= ZipFile.largest else { return nil }
         if entry.size == 0 { return Data() }
         let size = entry.size
-        let room = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
-        defer { room.deallocate() }
-        let wrote = body.withUnsafeBytes { (source: UnsafeRawBufferPointer) -> Int in
-            guard let base = source.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_decode_buffer(room, size, base, body.count, nil, COMPRESSION_ZLIB)
+        // (Unfolded straight out of the file and into the memory that is handed on: until 0.28.4 both
+        // the folded and the unfolded part were copied once more, twice the room for a moment.)
+        guard let room = malloc(size) else { return nil }
+        let target = room.assumingMemoryBound(to: UInt8.self)
+        let wrote: Int = data.withUnsafeBytes { (whole: UnsafeRawBufferPointer) -> Int in
+            guard let base = whole.baseAddress else { return 0 }
+            let source = base.advanced(by: start).assumingMemoryBound(to: UInt8.self)
+            return compression_decode_buffer(target, size, source, packed, nil, COMPRESSION_ZLIB)
         }
-        guard wrote == size else { return nil }
-        return Data(bytes: room, count: size)
+        guard wrote == size else {
+            free(room)
+            return nil
+        }
+        return Data(bytesNoCopy: room, count: size, deallocator: .free)
     }
 }
 
@@ -230,8 +243,10 @@ struct Epub: Codable {
             try? body.write(to: target)
         }
         guard let container = try? Data(contentsOf: root.appendingPathComponent("META-INF/container.xml")),
-              let packagePath = tags(of: container).rootfile,
-              let package = try? Data(contentsOf: root.appendingPathComponent(packagePath)) else { throw ConvertError.unreadable }
+              let packagePath = tags(of: container).rootfile else { throw ConvertError.unreadable }
+        // (Nothing is read from outside the folder either, wherever the book says its list of parts is.)
+        let packageURL = root.appendingPathComponent(packagePath).standardizedFileURL
+        guard packageURL.path.hasPrefix(base + "/"), let package = try? Data(contentsOf: packageURL) else { throw ConvertError.unreadable }
         let read = tags(of: package)
         let folder = (packagePath as NSString).deletingLastPathComponent
         var chapters: [String] = []
@@ -329,6 +344,17 @@ final class HangulFiles: NSObject, WKURLSchemeHandler {
 
 // MARK: pages out of a web view
 
+enum WebFiles {
+    /// Whether [url] is a file in [folder] (or the folder itself), however the two are written: the same
+    /// place can be written with "/private" before it and without.
+    static func holds(_ folder: URL, _ url: URL) -> Bool {
+        let base: String = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let path: String = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if path == base { return true }
+        return path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+    }
+}
+
 /// A web view that is not looked at: a file is shown in it, and what it shows is taken as PDF pages.
 /// (WebKit shows Word, PowerPoint and Excel files itself, as the Files app's preview does.)
 @MainActor
@@ -336,6 +362,8 @@ final class WebPages: NSObject, WKNavigationDelegate {
     let web: WKWebView
     private var waiting: CheckedContinuation<Bool, Never>?
     private var turn = 0
+    /// The folder the file on show was given to read from: no other file is gone to.
+    private var given: URL?
 
     init(size: CGSize, scripts: Bool, handler: HangulFiles? = nil) {
         let configuration = WKWebViewConfiguration()
@@ -358,6 +386,9 @@ final class WebPages: NSObject, WKNavigationDelegate {
     }
 
     func close() {
+        // (Whoever still waits for a page to be shown is told it was not: nothing more will come.)
+        turn += 1
+        done(false)
         web.stopLoading()
         web.navigationDelegate = nil
         web.removeFromSuperview()
@@ -367,6 +398,7 @@ final class WebPages: NSObject, WKNavigationDelegate {
     func show(_ file: URL, access: URL) async -> Bool {
         turn += 1
         let mine = turn
+        given = access
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
             WebGuard.load(web) { [weak self] web in
@@ -385,6 +417,7 @@ final class WebPages: NSObject, WKNavigationDelegate {
     func open(_ url: URL) async -> Bool {
         turn += 1
         let mine = turn
+        given = nil
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
             WebGuard.load(web) { [weak self] web in
@@ -425,9 +458,25 @@ final class WebPages: NSObject, WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        // (Nothing is fetched from the network for a file being converted.)
-        let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
-        decisionHandler(scheme == "http" || scheme == "https" ? .cancel : .allow)
+        // (Nothing is fetched from the network for a file being converted, and no file is gone to but
+        // those in the folder the file itself lies in. WebKit turns both away by itself, the first by
+        // the rule of [WebGuard] and the second because the web view was given that folder only.)
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["http", "https", "ws", "wss", "ftp"].contains(scheme) {
+            decisionHandler(.cancel)
+            return
+        }
+        if url.isFileURL {
+            let inside: Bool = given.map { WebFiles.holds($0, url) } ?? false
+            if !inside { DebugLog.write("convert: a file outside the folder was asked for, and is not gone to") }
+            decisionHandler(inside ? .allow : .cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     /// Runs a script that gives a string back.
@@ -724,7 +773,10 @@ enum Converter {
                         }
                         at -= 1
                     }
-                    if removed { made.write(to: target) }
+                    if removed, !made.write(to: target) {
+                        // (The file is still as the printer made it, empty pages and all.)
+                        return binder.pages
+                    }
                     return made.pageCount
                 }
                 return binder.pages
