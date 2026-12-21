@@ -25,10 +25,12 @@ struct ExplainWeb: UIViewRepresentable {
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.navigationDelegate = context.coordinator
-        WebGuard.keep(view)
         context.coordinator.webView = view
         if let folder = Bundle.main.url(forResource: "Web", withExtension: nil) {
-            view.loadFileURL(folder.appendingPathComponent("explain.html"), allowingReadAccessTo: folder)
+            // (Not before the web view is kept off the network: see [WebGuard].)
+            WebGuard.load(view) { web in
+                _ = web.loadFileURL(folder.appendingPathComponent("explain.html"), allowingReadAccessTo: folder)
+            }
         }
         return view
     }

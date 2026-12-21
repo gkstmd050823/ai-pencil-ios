@@ -228,6 +228,15 @@ enum Claude {
         return kept
     }
 
+    /// Whether a refusal of the API's is about the thinking kept in the conversation: a block that was
+    /// changed, or a signature that no longer holds. Its message then names them ("`thinking` or
+    /// `redacted_thinking` blocks ... cannot be modified", "Invalid `signature` in `thinking` block").
+    /// Only then is asking again without the thinking any use.
+    static func blamesThinking(_ message: String) -> Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("thinking") || lowered.contains("signature")
+    }
+
     static func hasThinking(_ messages: [[String: Any]]) -> Bool {
         messages.contains { message in
             (message["content"] as? [[String: Any]])?.contains { isThinking($0) } ?? false

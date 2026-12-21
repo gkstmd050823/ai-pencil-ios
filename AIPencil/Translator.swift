@@ -18,8 +18,17 @@ final class Translator: ObservableObject {
     /// What has been translated while this document is open: asked for again, it is shown at once.
     private var known: [String: String] = [:]
 
+    /// [text] with any tag of the kind it is sent in made harmless: picked words that hold "</고른_글>"
+    /// would otherwise end the tag early, and what came after would read as words spoken to the model.
+    /// The angle brackets of such a tag become ‹ and ›; nothing else is changed.
+    static func fenced(_ text: String) -> String {
+        guard text.contains("고른_글") else { return text }
+        return text.replacingOccurrences(of: "<(\\s*/?\\s*고른_글\\s*)>", with: "‹$1›", options: .regularExpression)
+    }
+
     static func body(_ text: String, language: String) -> [String: Any] {
-        [
+        let picked = fenced(text)
+        return [
             "model": model,
             "max_tokens": 4000,
             "stream": true,
@@ -28,7 +37,7 @@ final class Translator: ObservableObject {
             "output_config": ["effort": "low"],
             "system": Prompts.translation(language: language),
             // (In a tag, and said to be for translating: bare, a word or two was answered as if spoken to.)
-            "messages": [["role": "user", "content": "<고른_글>\n\(text)\n</고른_글>\n\n위 글을 번역한 결과만 출력하세요."]],
+            "messages": [["role": "user", "content": "<고른_글>\n\(picked)\n</고른_글>\n\n위 글을 번역한 결과만 출력하세요."]],
         ]
     }
 

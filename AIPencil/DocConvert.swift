@@ -344,8 +344,8 @@ final class WebPages: NSObject, WKNavigationDelegate {
         web = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: configuration)
         super.init()
         // (Nothing is fetched from the network for a file being converted: not a page, and not a picture
-        // or a template the file names on somebody's server either.)
-        WebGuard.keep(web)
+        // or a template the file names on somebody's server either. [show] and [open] load through
+        // [WebGuard], which sees to it first.)
         web.navigationDelegate = self
         web.isUserInteractionEnabled = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
@@ -369,7 +369,10 @@ final class WebPages: NSObject, WKNavigationDelegate {
         let mine = turn
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
-            web.loadFileURL(file, allowingReadAccessTo: access)
+            WebGuard.load(web) { [weak self] web in
+                guard let self, self.turn == mine else { return }
+                _ = web.loadFileURL(file, allowingReadAccessTo: access)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
                 guard let self, self.turn == mine else { return }
                 self.done(false)
@@ -384,7 +387,10 @@ final class WebPages: NSObject, WKNavigationDelegate {
         let mine = turn
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
-            web.load(URLRequest(url: url))
+            WebGuard.load(web) { [weak self] web in
+                guard let self, self.turn == mine else { return }
+                _ = web.load(URLRequest(url: url))
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
                 guard let self, self.turn == mine else { return }
                 self.done(false)

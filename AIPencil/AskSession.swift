@@ -378,11 +378,16 @@ final class AskSession: ObservableObject {
                     searchRefused = true
                     continue
                 }
-                if !strippedThinking, Claude.hasThinking(messages) {
+                let aboutThinking: Bool = Claude.blamesThinking(error.message)
+                if !strippedThinking, !aboutThinking, Claude.hasThinking(messages) {
+                    DebugLog.write("turned down, and not over thinking, so the thinking is kept: \(error.message)")
+                }
+                if !strippedThinking, aboutThinking, Claude.hasThinking(messages) {
                     // The API checks that the thinking in earlier answers comes back exactly as it was
                     // sent. Should it turn a conversation down over that, the way out it documents is
                     // to send the conversation once more with all thinking taken out. That version is
-                    // then the one kept, so that it goes back the same way next time.
+                    // then the one kept, so that it goes back the same way next time. (Only when the
+                    // refusal is about the thinking: any other is shown as it is, the conversation whole.)
                     DebugLog.write("retrying without thinking after: \(error.message)")
                     strippedThinking = true
                     messages = Claude.withoutThinking(messages)

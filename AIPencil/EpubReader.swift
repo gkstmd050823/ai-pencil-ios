@@ -114,8 +114,6 @@ private struct EpubPage: UIViewRepresentable {
         // (A book's own scripts are not run.)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame: .zero, configuration: configuration)
-        // (Nothing is fetched for a book: a picture named on somebody's server stays unfetched.)
-        WebGuard.keep(view)
         view.navigationDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .systemBackground
@@ -129,7 +127,13 @@ private struct EpubPage: UIViewRepresentable {
         if coordinator.shown != chapter, chapter < book.chapters.count {
             coordinator.shown = chapter
             coordinator.styled = 0
-            view.loadFileURL(root.appendingPathComponent(book.chapters[chapter]), allowingReadAccessTo: root)
+            // (Nothing is fetched for a book: a picture named on somebody's server stays unfetched. The
+            // chapter is loaded once the web view is under the rule that sees to that.)
+            let file = root.appendingPathComponent(book.chapters[chapter])
+            let access = root
+            WebGuard.load(view) { web in
+                _ = web.loadFileURL(file, allowingReadAccessTo: access)
+            }
         } else if coordinator.styled != textSize {
             coordinator.style(view)
         }

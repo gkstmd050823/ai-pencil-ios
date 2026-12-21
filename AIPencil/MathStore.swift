@@ -55,17 +55,6 @@ struct MathStore {
             try? data.write(to: indexURL, options: .atomic)
         }
     }
-
-    /// After a page was inserted at [index]: formulas on that page and later ones move one page later.
-    func shiftPages(from index: Int, by count: Int = 1) {
-        let items = load()
-        guard !items.isEmpty else { return }
-        save(items.map { item in
-            var moved = item
-            if moved.page >= index { moved.page += count }
-            return moved
-        })
-    }
 }
 
 /// How big a formula is on the page: the height of one em of it, in points.

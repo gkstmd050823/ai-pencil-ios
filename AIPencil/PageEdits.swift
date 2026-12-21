@@ -126,53 +126,11 @@ enum PageEdits {
         }
         DocFile.replaceAdded(listKept, of: pdfURL)
 
+        // What is written on the deleted pages (handwriting, formulas, bookmarks, the questions asked
+        // there) is put away, and what is on the other pages takes their new numbers: as one change, taken
+        // up again when the app next starts if it is stopped in the middle (see [PageMoves]).
         let map = renumbering(without: goneSet, count: before)
-        // Handwriting: the deleted pages' files are kept, the others take their new numbers.
-        let drawings = DrawingStore(folder: folder)
-        for page in gone {
-            let from = drawings.file(page: page)
-            if fm.fileExists(atPath: from.path) {
-                try? fm.moveItem(at: from, to: kept.appendingPathComponent("ink-\(page).drawing"))
-            }
-        }
-        drawings.renumber(map)
-        // Formulas.
-        let mathStore = MathStore(folder: folder)
-        let formulas = mathStore.load()
-        let formulasGone = formulas.filter { goneSet.contains($0.page) }
-        if !formulasGone.isEmpty, let data = try? JSONEncoder().encode(formulasGone) {
-            try? data.write(to: kept.appendingPathComponent("math.json"), options: .atomic)
-        }
-        if !formulas.isEmpty {
-            var staying: [MathItem] = []
-            for var item in formulas where !goneSet.contains(item.page) {
-                item.page = map[item.page] ?? item.page
-                staying.append(item)
-            }
-            mathStore.save(staying)
-        }
-        // Bookmarks.
-        let bookmarkStore = BookmarkStore(folder: folder)
-        let marked = bookmarkStore.load()
-        let markedGone = marked.filter { goneSet.contains($0) }
-        if !markedGone.isEmpty, let data = try? JSONEncoder().encode(markedGone) {
-            try? data.write(to: kept.appendingPathComponent("bookmarks.json"), options: .atomic)
-        }
-        if !marked.isEmpty {
-            bookmarkStore.save(marked.filter { !goneSet.contains($0) }.map { map[$0] ?? $0 })
-        }
-        // Questions, each with its files.
-        let questionStore = QuestionStore(folder: folder)
-        for var question in questionStore.load() {
-            if goneSet.contains(question.page) {
-                for file in questionStore.files(question.id) where fm.fileExists(atPath: file.path) {
-                    try? fm.moveItem(at: file, to: kept.appendingPathComponent(file.lastPathComponent))
-                }
-            } else if let new = map[question.page], new != question.page {
-                question.page = new
-                questionStore.save(question)
-            }
-        }
+        PageMoves.carryOut(map, gone: gone, in: folder)
         DebugLog.write("pages: \(gone.count) deleted of \(before) (\(gone.map { String($0 + 1) }.joined(separator: ", ")))")
         return (gone, before)
     }
@@ -204,54 +162,14 @@ enum PageEdits {
             try? fm.moveItem(at: oldList, to: listURL)
         }
 
-        // Every page that stayed goes back to the number it had.
+        // Every page that stayed goes back to the number it had, and what was put away comes back onto
+        // the pages put back: as one change (see [PageMoves]), which also takes the folder away.
         let goneSet = Set(gone)
         var back: [Int: Int] = [:]
         for (old, new) in renumbering(without: goneSet, count: before) {
             back[new] = old
         }
-        let drawings = DrawingStore(folder: folder)
-        drawings.renumber(back)
-        for page in gone {
-            let from = kept.appendingPathComponent("ink-\(page).drawing")
-            if fm.fileExists(atPath: from.path) {
-                let to = drawings.file(page: page)
-                try? fm.removeItem(at: to)
-                try? fm.moveItem(at: from, to: to)
-            }
-        }
-        let mathStore = MathStore(folder: folder)
-        var formulas: [MathItem] = []
-        for var item in mathStore.load() {
-            item.page = back[item.page] ?? item.page
-            formulas.append(item)
-        }
-        if let data = try? Data(contentsOf: kept.appendingPathComponent("math.json")),
-           let were = try? JSONDecoder().decode([MathItem].self, from: data) {
-            formulas.append(contentsOf: were)
-        }
-        mathStore.save(formulas)
-        let bookmarkStore = BookmarkStore(folder: folder)
-        var marked = bookmarkStore.load().map { back[$0] ?? $0 }
-        if let data = try? Data(contentsOf: kept.appendingPathComponent("bookmarks.json")),
-           let were = try? JSONDecoder().decode([Int].self, from: data) {
-            marked.append(contentsOf: were)
-        }
-        bookmarkStore.save(Array(Set(marked)))
-        let questionStore = QuestionStore(folder: folder)
-        for var question in questionStore.load() {
-            if let old = back[question.page], old != question.page {
-                question.page = old
-                questionStore.save(question)
-            }
-        }
-        let names = (try? fm.contentsOfDirectory(atPath: kept.path)) ?? []
-        for name in names where name.hasPrefix("qa-") {
-            let to = folder.appendingPathComponent(name)
-            try? fm.removeItem(at: to)
-            try? fm.moveItem(at: kept.appendingPathComponent(name), to: to)
-        }
-        try? fm.removeItem(at: kept)
+        PageMoves.carryOut(back, back: gone, in: folder)
         DebugLog.write("pages: \(gone.count) deleted pages put back, \(before) pages again")
         return true
     }
@@ -288,8 +206,9 @@ enum PageEdits {
 }
 
 /// "-pageCheck": a document is made up, pages of it are deleted and put back, and what is on disk is
-/// looked at after each step. Every line of the app's notes that begins "page check: " and says FAILED
-/// fails the build.
+/// looked at after each step. Then the same changes are stopped after every change to the disk in turn
+/// and taken up again, as the app does when it starts after being stopped. Every line of the app's notes
+/// that begins "page check: " and says FAILED fails the build.
 enum PageCheck {
     private static var failed = 0
 
@@ -347,20 +266,20 @@ enum PageCheck {
         return (0..<count).map { store.load(page: $0)?.strokes.count ?? 0 }
     }
 
-    static func run() {
-        failed = 0
+    /// The made-up document, in a folder of its own: five pages (1, 2, a lined page, 3, 4). Page N has N
+    /// lines of handwriting and the lined page has 9; the second and fourth pages have a bookmark and a
+    /// question each (the second page's with a conversation kept beside it); the second and the last have a formula.
+    private static func makeUp(_ onSecond: Question, _ onFourth: Question) -> (folder: URL, pdfURL: URL)? {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("page-check-\(UUID().uuidString)", isDirectory: true)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let pdfURL = folder.appendingPathComponent("document.pdf")
         do {
             try sample(4).write(to: pdfURL)
-            // Five pages: 1, 2, a lined page, 3, 4. Page N has N lines of handwriting; the lined page has 9.
             try DocFile.add(AddedPage(index: 2, paper: .lined, width: 400, height: 560), to: pdfURL)
         } catch {
             note("set up", false, "\(error)")
-            DebugLog.write("page check: done, \(failed) failed")
-            return
+            return nil
         }
         let drawings = DrawingStore(folder: folder)
         for (page, count) in [(0, 1), (1, 2), (2, 9), (3, 3), (4, 4)] {
@@ -368,26 +287,45 @@ enum PageCheck {
         }
         BookmarkStore(folder: folder).save([1, 3])
         let questions = QuestionStore(folder: folder)
-        let onSecond = Question(page: 1, path: [0, 0, 10, 10], region: [0, 0, 10, 10], model: "check")
-        let onFourth = Question(page: 3, path: [0, 0, 10, 10], region: [0, 0, 10, 10], model: "check")
         questions.save(onSecond)
         questions.save(onFourth)
-        let mathStore = MathStore(folder: folder)
-        mathStore.save([
+        let said: [[String: Any]] = [["role": "user", "content": "check"]]
+        questions.saveMessages(said, for: onSecond.id)
+        MathStore(folder: folder).save([
             MathItem(page: 1, latex: "a", image: "a", x: 0, y: 0, width: 10, height: 10, red: 0, green: 0, blue: 0),
             MathItem(page: 4, latex: "b", image: "b", x: 0, y: 0, width: 10, height: 10, red: 0, green: 0, blue: 0),
         ])
+        return (folder, pdfURL)
+    }
+
+    /// The pages of each question and formula, and the bookmarks, as one line.
+    private static func rest(_ folder: URL, _ second: UUID) -> String {
+        let asked: [String] = QuestionStore(folder: folder).load().map { (question: Question) -> String in
+            question.id == second ? "q2@\(question.page)" : "q4@\(question.page)"
+        }.sorted()
+        let formulas: [String] = MathStore(folder: folder).load().map { (item: MathItem) -> String in "\(item.latex)@\(item.page)" }.sorted()
+        let marked: [String] = BookmarkStore(folder: folder).load().map { (page: Int) -> String in String(page) }
+        return (asked + formulas).joined(separator: " ") + " marks " + marked.joined(separator: ",")
+    }
+
+    static func run() {
+        failed = 0
+        let fm = FileManager.default
+        let onSecond = Question(page: 1, path: [0, 0, 10, 10], region: [0, 0, 10, 10], model: "check")
+        let onFourth = Question(page: 3, path: [0, 0, 10, 10], region: [0, 0, 10, 10], model: "check")
+        guard let made = makeUp(onSecond, onFourth) else {
+            DebugLog.write("page check: done, \(failed) failed")
+            return
+        }
+        let folder: URL = made.folder
+        let pdfURL: URL = made.pdfURL
+        let drawings = DrawingStore(folder: folder)
         let madeUp: [String] = pages(pdfURL)
         note("made up", madeUp == ["page 1", "page 2", "lined", "page 3", "page 4"], madeUp.joined(separator: " | "))
 
         /// The pages of each question and formula, and the bookmarks, as one line.
         func state() -> String {
-            let asked: [String] = QuestionStore(folder: folder).load().map { (question: Question) -> String in
-                question.id == onSecond.id ? "q2@\(question.page)" : "q4@\(question.page)"
-            }.sorted()
-            let formulas: [String] = MathStore(folder: folder).load().map { (item: MathItem) -> String in "\(item.latex)@\(item.page)" }.sorted()
-            let marked: [String] = BookmarkStore(folder: folder).load().map { (page: Int) -> String in String(page) }
-            return (asked + formulas).joined(separator: " ") + " marks " + marked.joined(separator: ",")
+            rest(folder, onSecond.id)
         }
         let whole = state()
         let allPages: [String] = ["page 1", "page 2", "lined", "page 3", "page 4"]
@@ -470,6 +408,128 @@ enum PageCheck {
         note("copy of a page's writing", copiedLines == 2 && copiedFormula)
 
         try? fm.removeItem(at: folder)
+        stoppedHalfway(onSecond, onFourth, whole: whole)
+        strays(onSecond, onFourth)
         DebugLog.write("page check: done, \(failed) failed")
+    }
+
+    // MARK: stopped halfway
+
+    /// Makes the document up, has [prepare] ready it, and then runs [change] stopped after no change to
+    /// the disk, after one, after two, and so on until it runs to its end. After each stop the app takes
+    /// the change up again as it does when it starts (itself stopped once on the way, and taken up once
+    /// more), and [right] says whether the document is as it should be: it is told whether the note of
+    /// the change had been written when it was stopped (if not, nothing may have moved). Says how many
+    /// stops there were and which of them came out wrong.
+    private static func stops(
+        _ onSecond: Question,
+        _ onFourth: Question,
+        prepare: (URL, URL) -> Void,
+        change: (URL, URL) -> Void,
+        right: (URL, URL, Bool) -> Bool
+    ) -> (count: Int, wrong: [Int]) {
+        let fm = FileManager.default
+        var count = 0
+        var wrong: [Int] = []
+        for limit in 0..<120 {
+            guard let made = makeUp(onSecond, onFourth) else { return (count, [-1]) }
+            prepare(made.folder, made.pdfURL)
+            PageMoves.stop(after: limit)
+            change(made.folder, made.pdfURL)
+            let stopped: Bool = PageMoves.wasStopped
+            PageMoves.stop(after: nil)
+            if !stopped {
+                // It ran to its end: every step has had its turn.
+                try? fm.removeItem(at: made.folder)
+                break
+            }
+            count += 1
+            let noted: Bool = fm.fileExists(atPath: PageMoves.journal(in: made.folder).path)
+            PageMoves.stop(after: 1)
+            PageMoves.recover(in: made.folder)
+            PageMoves.stop(after: nil)
+            PageMoves.recover(in: made.folder)
+            let noteGone: Bool = !fm.fileExists(atPath: PageMoves.journal(in: made.folder).path)
+            let good: Bool = right(made.folder, made.pdfURL, noted)
+            if !(noteGone && good) { wrong.append(limit) }
+            try? fm.removeItem(at: made.folder)
+        }
+        return (count, wrong)
+    }
+
+    private static func stoppedHalfway(_ onSecond: Question, _ onFourth: Question, whole: String) {
+        let fm = FileManager.default
+        let second: UUID = onSecond.id
+        let allLines: [Int] = [1, 2, 9, 3, 4]
+        let afterRest = "q4@2 b@3 marks 2"
+
+        // The second page deleted.
+        let deleting = stops(onSecond, onFourth, prepare: { _, _ in }, change: { folder, pdfURL in
+            _ = try? PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
+        }, right: { folder, _, noted in
+            let found: [Int] = lines(folder, 5)
+            let others: String = rest(folder, second)
+            if !noted { return found == allLines && others == whole }
+            // (Its question went with it, with the conversation kept beside it.)
+            let kept = PageEdits.stash(in: folder)
+            let names: [String] = (try? fm.contentsOfDirectory(atPath: kept.path)) ?? []
+            let asked: Int = names.filter { $0.hasPrefix("qa-\(second.uuidString)") }.count
+            let left: [String] = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+            let behind: Int = left.filter { $0.hasPrefix("qa-\(second.uuidString)") }.count
+            return found == [1, 9, 3, 4, 0] && others == afterRest && asked == 2 && behind == 0
+        })
+        let deletingRight: Bool = deleting.count >= 10 && deleting.wrong.isEmpty
+        note("deleting, stopped at each of \(deleting.count) steps and taken up again", deletingRight, "wrong after stop \(deleting.wrong)")
+
+        // The page put back, with something written since on what was the second page meanwhile.
+        let puttingBack = stops(onSecond, onFourth, prepare: { folder, pdfURL in
+            _ = try? PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
+            DrawingStore(folder: folder).save(ink(7), page: 1)
+        }, change: { folder, pdfURL in
+            _ = PageEdits.restore(pages: [1], before: 5, pdfURL: pdfURL, folder: folder)
+        }, right: { folder, pdfURL, noted in
+            let found: [Int] = lines(folder, 5)
+            let others: String = rest(folder, second)
+            if !noted { return found == [1, 7, 3, 4, 0] && others == afterRest }
+            let allThere: Bool = pages(pdfURL).count == 5
+            let nothingKept: Bool = !fm.fileExists(atPath: PageEdits.stash(in: folder).path)
+            let talk: Bool = QuestionStore(folder: folder).loadMessages(for: second) != nil
+            return found == [1, 2, 7, 3, 4] && others == whole && allThere && nothingKept && talk
+        })
+        let puttingBackRight: Bool = puttingBack.count >= 10 && puttingBack.wrong.isEmpty
+        note("putting back, stopped at each of \(puttingBack.count) steps and taken up again", puttingBackRight, "wrong after stop \(puttingBack.wrong)")
+
+        // Two pages put in after the first: everything from the second page on moves two pages later.
+        let shifted = "q2@3 q4@5 a@3 b@6 marks 3,5"
+        let puttingIn = stops(onSecond, onFourth, prepare: { _, _ in }, change: { folder, _ in
+            PageMoves.shift(from: 1, pageCount: 5, by: 2, in: folder)
+        }, right: { folder, _, noted in
+            let found: [Int] = lines(folder, 7)
+            let others: String = rest(folder, second)
+            if !noted { return found == [1, 2, 9, 3, 4, 0, 0] && others == whole }
+            return found == [1, 0, 0, 2, 9, 3, 4] && others == shifted
+        })
+        let puttingInRight: Bool = puttingIn.count >= 10 && puttingIn.wrong.isEmpty
+        note("putting pages in, stopped at each of \(puttingIn.count) steps and taken up again", puttingInRight, "wrong after stop \(puttingIn.wrong)")
+    }
+
+    /// Handwriting an older version of the app left on its way to a page, with no note of the move.
+    private static func strays(_ onSecond: Question, _ onFourth: Question) {
+        let fm = FileManager.default
+        guard let made = makeUp(onSecond, onFourth) else { return }
+        let folder: URL = made.folder
+        // One on its way to a page with nothing on it (the eighth), one to a page that has handwriting (the first).
+        try? ink(6).dataRepresentation().write(to: folder.appendingPathComponent("ink-moving-7.drawing"))
+        try? ink(8).dataRepresentation().write(to: folder.appendingPathComponent("ink-moving-0.drawing"))
+        let did: Bool = PageMoves.recover(in: folder)
+        let store = DrawingStore(folder: folder)
+        let placed: Bool = store.load(page: 7)?.strokes.count == 6
+        let untouched: Bool = store.load(page: 0)?.strokes.count == 1
+        let names: [String] = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        let apart: Int = names.filter { $0.hasPrefix("stray-") }.count
+        let onTheWay: Int = names.filter { $0.hasPrefix("ink-moving-") }.count
+        let right: Bool = did && placed && untouched && apart == 1 && onTheWay == 0
+        note("handwriting left on its way is put on its page, or kept apart", right, names.sorted().joined(separator: " "))
+        try? fm.removeItem(at: folder)
     }
 }

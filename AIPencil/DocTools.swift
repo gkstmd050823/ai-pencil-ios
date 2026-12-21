@@ -20,13 +20,6 @@ struct BookmarkStore {
             try? data.write(to: url, options: .atomic)
         }
     }
-
-    /// After [count] pages were inserted at [index]: bookmarks on that page and later ones move that many pages later.
-    func shiftPages(from index: Int, by count: Int = 1) {
-        let pages = load()
-        guard !pages.isEmpty else { return }
-        save(pages.map { $0 >= index ? $0 + count : $0 })
-    }
 }
 
 /// A place in the document where the words that were searched for stand.

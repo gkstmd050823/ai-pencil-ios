@@ -110,12 +110,4 @@ struct QuestionStore {
             try? FileManager.default.removeItem(at: file)
         }
     }
-
-    /// After [count] pages were inserted at [index]: questions on that page and later ones move that many pages later.
-    func shiftPages(from index: Int, by count: Int = 1) {
-        for var question in load() where question.page >= index {
-            question.page += count
-            save(question)
-        }
-    }
 }

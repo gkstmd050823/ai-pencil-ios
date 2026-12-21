@@ -165,6 +165,22 @@ final class Library: ObservableObject {
             var seen = Set<UUID>()
             folders = saved.filter { seen.insert($0.id).inserted }
         }
+        // A change of page numbers that was left halfway (the app was stopped in the middle of deleting,
+        // putting back or putting in pages) is taken up again before anything is shown. Handwriting an
+        // older version left on its way, with no note of where from, is looked for once.
+        let straysLooked = UserDefaults.standard.bool(forKey: "pageMovesStraysLooked")
+        var recounted = false
+        for at in docs.indices {
+            let id = docs[at].id
+            guard PageMoves.recover(in: folder(for: id), strays: !straysLooked) else { continue }
+            let count: Int = DocFile.open(pdfURL(for: id))?.pageCount ?? 0
+            if count > 0, count != docs[at].pageCount {
+                docs[at].pageCount = count
+                recounted = true
+            }
+        }
+        if !straysLooked { UserDefaults.standard.set(true, forKey: "pageMovesStraysLooked") }
+        if recounted { save() }
         let open = (UserDefaults.standard.stringArray(forKey: "openTabs") ?? []).compactMap { UUID(uuidString: $0) }
         var seen = Set<UUID>()
         tabs = open.filter { id in docs.contains { $0.id == id } && seen.insert(id).inserted }
@@ -422,10 +438,7 @@ final class Library: ObservableObject {
         } catch {
             throw ImportError.unwritable
         }
-        DrawingStore(folder: folder(for: doc.id)).shiftPages(from: index + 1, pageCount: before)
-        MathStore(folder: folder(for: doc.id)).shiftPages(from: index + 1)
-        BookmarkStore(folder: folder(for: doc.id)).shiftPages(from: index + 1)
-        QuestionStore(folder: folder(for: doc.id)).shiftPages(from: index + 1)
+        PageMoves.shift(from: index + 1, pageCount: before, in: folder(for: doc.id))
         if let at = docs.firstIndex(where: { $0.id == doc.id }) {
             docs[at].pageCount = before + 1
             save()
@@ -465,10 +478,7 @@ final class Library: ObservableObject {
                     continue
                 }
                 DocFile.replaceAdded(DocFile.relisted(list, ownCount: own, after: place, by: count), of: url)
-                DrawingStore(folder: directory).shiftPages(from: place + 1, pageCount: shown, by: count)
-                MathStore(folder: directory).shiftPages(from: place + 1, by: count)
-                BookmarkStore(folder: directory).shiftPages(from: place + 1, by: count)
-                QuestionStore(folder: directory).shiftPages(from: place + 1, by: count)
+                PageMoves.shift(from: place + 1, pageCount: shown, by: count, in: directory)
                 DebugLog.write("pages: \(count) put in after page \(place + 1) of \(shown)")
                 at = place + count
                 added += count
