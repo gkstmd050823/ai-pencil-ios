@@ -25,6 +25,8 @@ struct Question: Codable, Identifiable, Equatable {
     var notice: String?
     /// The mark is no longer drawn on the page; the explanation is still kept.
     var markHidden = false
+    /// What the conversation was begun with, once it has an answer; nil in one saved before 0.29.0.
+    var askedWith: AskedWith?
 
     var points: [CGPoint] {
         stride(from: 0, to: path.count - 1, by: 2).map { CGPoint(x: path[$0], y: path[$0 + 1]) }

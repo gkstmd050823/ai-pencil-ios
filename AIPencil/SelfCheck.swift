@@ -43,6 +43,31 @@ enum SelfCheck {
         let other = "messages.2.content.1.image.source.base64: image exceeds 5 MB maximum"
         note("a refusal about thinking is known", Claude.blamesThinking(changed) && Claude.blamesThinking(signature))
         note("another refusal is not taken for one", !Claude.blamesThinking(other))
+        let retention = "In order to access this model, your organization or workspace must have data retention enabled."
+        note("a refusal over data retention is known", Claude.blamesRetention(retention) && !Claude.blamesRetention(other))
+
+        // A saved model moves to the one of its family that took its place, and an old one keeps its name.
+        note("an earlier Opus becomes the new one", AIModel.current(for: "claude-opus-5-5") == "claude-opus-5-6")
+        note("an earlier Sonnet stays a Sonnet", AIModel.current(for: "claude-sonnet-5-5") == "claude-sonnet-5-6")
+        note("a model still offered stays", AIModel.all.allSatisfy { AIModel.current(for: $0.id) == $0.id })
+        note("no model, or an unknown one, is the default", AIModel.current(for: nil) == AIModel.fallback && AIModel.current(for: "x") == AIModel.fallback)
+        note("an earlier model keeps its name", AIModel.name("claude-sonnet-5-5") == "Sonnet 5.5", AIModel.name("claude-sonnet-5-5"))
+
+        // A conversation keeps what it began with; the model and the depth are the ones set now.
+        let began = AskedWith(language: "en", scope: ContextScope.whole.rawValue, webSearch: false)
+        let set = AISettings(model: "claude-opus-5-6", depth: .deep, language: "ko", scope: .whole, webSearch: true)
+        let held = set.held(to: began)
+        note("a conversation keeps what it began with", held.askedWith == began && held.model == set.model && held.depth == set.depth)
+        note("one with no record takes what is set now", set.held(to: nil).askedWith == set.askedWith)
+        var question = Question(page: 0, path: [0, 0], region: [0, 0, 1, 1], model: "m")
+        question.askedWith = began
+        let coded = try? JSONEncoder().encode(question)
+        let back = coded.flatMap { try? JSONDecoder().decode(Question.self, from: $0) }
+        note("it is kept with the question", back?.askedWith == began)
+        question.askedWith = nil
+        let bare = try? JSONEncoder().encode(question)
+        let earlier = bare.flatMap { try? JSONDecoder().decode(Question.self, from: $0) }
+        note("a question saved without it is still read", earlier != nil && earlier?.askedWith == nil)
     }
 
     // MARK: dashes, dots and the brush

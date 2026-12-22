@@ -7,16 +7,43 @@ struct AIModel: Identifiable {
     let name: String
     let hint: String
 
-    static let fallback = "claude-opus-5-5"
+    static let fallback = "claude-opus-5-6"
 
     static let all = [
-        AIModel(id: "claude-opus-5-5", name: "Opus 5.5", hint: "가장 똑똑함 · 기본값"),
-        AIModel(id: "claude-sonnet-5-5", name: "Sonnet 5.5", hint: "빠르고 저렴"),
+        AIModel(id: "claude-opus-5-6", name: "Opus 5.6", hint: "가장 똑똑함 · 기본값"),
+        AIModel(id: "claude-sonnet-5-6", name: "Sonnet 5.6", hint: "빠르고 저렴"),
         AIModel(id: "claude-haiku-5-5", name: "Haiku 5.5", hint: "가장 빠르고 저렴"),
     ]
 
+    /// What a model is called. One no longer offered still has a name: earlier explanations were made with it.
     static func name(_ id: String) -> String {
-        all.first { $0.id == id }?.name ?? id
+        if let offered = all.first(where: { $0.id == id }) { return offered.name }
+        let parts = id.split(separator: "-").map(String.init)
+        guard parts.count == 4, parts[0] == "claude", Int(parts[2]) != nil, Int(parts[3]) != nil else { return id }
+        return "\(parts[1].capitalized) \(parts[2]).\(parts[3])"
+    }
+
+    /// The model to use for the one that was saved: itself while it is offered, else the one of its own
+    /// family that took its place. (Going straight to the default would move whoever chose a cheaper
+    /// model to the dearest one without a word.)
+    static func current(for saved: String?) -> String {
+        guard let saved else { return fallback }
+        if all.contains(where: { $0.id == saved }) { return saved }
+        return all.first { family($0.id) == family(saved) }?.id ?? fallback
+    }
+
+    private static func family(_ id: String) -> String {
+        let parts = id.split(separator: "-")
+        return parts.count > 1 ? String(parts[1]) : id
+    }
+
+    /// Brings the saved choice up to date when the app starts, so that the settings screen, which shows it
+    /// as it was saved, has something to put its tick beside.
+    static func carryOver() {
+        let defaults = UserDefaults.standard
+        guard let saved = defaults.string(forKey: "model") else { return }
+        let now = current(for: saved)
+        if now != saved { defaults.set(now, forKey: "model") }
     }
 }
 
@@ -52,6 +79,18 @@ enum Depth: String, CaseIterable, Identifiable {
     }
 }
 
+/// The settings a conversation was begun with that are part of what the API sees ahead of an answer: the
+/// instructions, the document's text and the tools. Newer models sign their thinking together with all of
+/// that and turn a follow-up down when any of it has changed, so a conversation keeps the ones it began
+/// with; a change in the settings counts from the next question on. (The model and the depth are not part
+/// of it, and are always the ones set now.)
+struct AskedWith: Codable, Equatable {
+    var language: String
+    /// A ContextScope, by its raw value.
+    var scope: String
+    var webSearch: Bool
+}
+
 /// The settings a question is asked with, as they stand in UserDefaults (where the settings screen keeps them).
 struct AISettings {
     var model: String
@@ -63,14 +102,27 @@ struct AISettings {
 
     static var current: AISettings {
         let defaults = UserDefaults.standard
-        let model = defaults.string(forKey: "model") ?? AIModel.fallback
         return AISettings(
-            model: AIModel.all.contains { $0.id == model } ? model : AIModel.fallback,
+            model: AIModel.current(for: defaults.string(forKey: "model")),
             depth: Depth(rawValue: defaults.string(forKey: "depth") ?? "") ?? .fast,
             language: defaults.string(forKey: "language") ?? "ko",
             scope: ContextScope(rawValue: defaults.string(forKey: "contextScope") ?? "") ?? .whole,
             webSearch: defaults.object(forKey: "webSearch") == nil ? true : defaults.bool(forKey: "webSearch")
         )
+    }
+
+    var askedWith: AskedWith {
+        AskedWith(language: language, scope: scope.rawValue, webSearch: webSearch)
+    }
+
+    /// These settings with what a conversation was begun with put in their place.
+    func held(to began: AskedWith?) -> AISettings {
+        guard let began else { return self }
+        var held = self
+        held.language = began.language
+        held.scope = ContextScope(rawValue: began.scope) ?? scope
+        held.webSearch = began.webSearch
+        return held
     }
 }
 

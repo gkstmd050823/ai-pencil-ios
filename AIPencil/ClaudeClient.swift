@@ -237,6 +237,12 @@ enum Claude {
         return lowered.contains("thinking") || lowered.contains("signature")
     }
 
+    /// Whether the API turned the request down because the account keeps no data: Opus 5.6 is only for
+    /// accounts that do ("... your organization or workspace must have data retention enabled").
+    static func blamesRetention(_ message: String) -> Bool {
+        message.lowercased().contains("data retention")
+    }
+
     static func hasThinking(_ messages: [[String: Any]]) -> Bool {
         messages.contains { message in
             (message["content"] as? [[String: Any]])?.contains { isThinking($0) } ?? false
@@ -349,6 +355,9 @@ enum Claude {
         }
         if status == 529 || kind == "overloaded_error" {
             return ClaudeError(message: "Claude 서버가 혼잡해요. 잠시 후 다시 시도해 주세요.", status: status)
+        }
+        if blamesRetention(message ?? "") {
+            return ClaudeError(message: "이 모델은 데이터 보관을 켠 API 계정에서만 쓸 수 있어요. 설정에서 다른 모델을 골라 주세요.", status: status)
         }
         let code = status.map { "(\($0))" } ?? ""
         let detail = message ?? kind ?? ""

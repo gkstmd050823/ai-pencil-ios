@@ -247,7 +247,9 @@ final class AskSession: ObservableObject {
             $0.searching = false
         }
         do {
-            let settings = AISettings.current
+            // A conversation goes on with the settings it began with (see AskedWith). One from before those
+            // were kept takes the ones set now, and keeps them from here on.
+            let settings = AISettings.current.held(to: asked.askedWith)
             guard let key = KeyStore.load() ?? (Claude.usesStandIn ? "stand-in-key" : nil) else {
                 throw ClaudeError(message: "Claude API 키가 아직 없어요. 설정에서 키를 입력하면 바로 설명을 받을 수 있어요.", needsKey: true)
             }
@@ -303,10 +305,16 @@ final class AskSession: ObservableObject {
             guard var answered = find(id) else { return }
             answered.turns.append(Turn(fromUser: false, text: reply.text))
             answered.model = settings.model
+            // (As it was really asked: without the web search, if that was refused.)
+            var began = settings.askedWith
+            if searchRefused { began.webSearch = false }
+            answered.askedWith = began
             let turns = answered.turns
+            let kept = began
             amend(id) {
                 $0.turns = turns
                 $0.model = settings.model
+                $0.askedWith = kept
             }
             if draftID == id {
                 draftID = nil

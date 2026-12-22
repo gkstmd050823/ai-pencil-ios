@@ -8,6 +8,7 @@ struct AIPencilApp: App {
 
     init() {
         Diagnostics.shared.start()
+        AIModel.carryOver()
         WebGuard.prepare()
     }
 

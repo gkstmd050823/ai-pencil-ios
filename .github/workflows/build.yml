@@ -406,6 +406,15 @@ jobs:
             if grep -q "^page check: done" "$DATA/Documents/debug.log" 2>/dev/null; then break; fi
             sleep 2
           done
+          # The app's checks of its own reckoning (SelfCheck), which need no screen.
+          xcrun simctl launch --terminate-running-process "$UDID" app.aipencil.ios -noRestore -selfCheck
+          for i in $(seq 1 60); do
+            if grep -q "^check: done" "$DATA/Documents/debug.log" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep "^check: " "$DATA/Documents/debug.log" || true
+          if grep -q "^check: .*FAILED" "$DATA/Documents/debug.log"; then echo "a check of the app's own failed"; exit 1; fi
+          if ! grep -q "^check: done" "$DATA/Documents/debug.log"; then echo "the app's own checks did not run to the end"; exit 1; fi
           shot() {
             name="$1"; wait="$2"; shift 2
             xcrun simctl launch --terminate-running-process "$UDID" app.aipencil.ios -noRestore "$@"
