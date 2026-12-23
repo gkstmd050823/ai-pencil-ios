@@ -381,6 +381,7 @@ struct ReaderView: View {
             get: { readOnly },
             set: { on in
                 readOnlySet = on
+                if on { showingOptions = false }
                 if !on, halted { tryPagesAgain() }
                 Diagnostics.shared.step(on ? "reading only" : "reading and writing")
             }
@@ -719,6 +720,11 @@ struct ReaderView: View {
     }
 
     private func toggleBookmark() {
+        // (Half moved, the bookmarks are put where the note of the move says, which knows nothing of a new one.)
+        if halted {
+            warnIfPagesUnsettled()
+            return
+        }
         let page = controller.pageIndex
         if bookmarks.contains(page) {
             bookmarks.removeAll { $0 == page }
@@ -840,8 +846,9 @@ struct ReaderView: View {
     /// most likely): said, with what puts it right.
     private func warnIfPagesUnsettled() {
         halted = PageMoves.unfinished(in: folder)
+        if halted { showingOptions = false }
         guard errorText == nil, halted else { return }
-        errorText = "쪽 번호를 바꾸다가 멈췄어요. 필기가 다른 쪽에 보일 수 있어서, 다 옮길 때까지 읽기만 할 수 있어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열면 이어서 옮겨요."
+        errorText = "쪽 번호를 바꾸다가 멈췄어요. 필기가 다른 쪽에 보일 수 있어서, 다 옮길 때까지 읽기만 할 수 있어요. 아이패드에 남은 공간을 확인한 뒤 읽기 전용을 끄면 이어서 옮겨요."
     }
 
     /// A change of page numbers that was left halfway is taken up again; done, the pages are opened afresh.

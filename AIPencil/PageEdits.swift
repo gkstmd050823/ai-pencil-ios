@@ -43,6 +43,8 @@ enum PageEdits {
 
     /// What was kept of the pages last deleted is thrown away: they can no longer be put back.
     static func forget(in folder: URL) {
+        // (Still being filled: a deletion that was left halfway needs it to be finished.)
+        if PageMoves.unfinished(in: folder) { return }
         try? FileManager.default.removeItem(at: stash(in: folder))
     }
 
@@ -443,6 +445,7 @@ enum PageCheck {
         stoppedHalfway(onSecond, onFourth, whole: whole)
         refusals(onSecond, onFourth)
         renamed(onSecond, onFourth)
+        leftMeanwhile(onSecond, onFourth)
         strays(onSecond, onFourth)
         shelf()
         DebugLog.write("page check: done, \(failed) failed")
@@ -684,6 +687,43 @@ enum PageCheck {
         let put: Bool = staged.map { DocFile.putStaged($0, of: made.pdfURL) } ?? false
         note("a list written beside is put in place", waiting && put && DocFile.addedPages(of: made.pdfURL).isEmpty)
         try? fm.removeItem(at: folder)
+    }
+
+    /// A deletion left halfway is finished though the document was left meanwhile (which forgets the pages
+    /// deleted); and one whose note could not be written is finished while the app still runs.
+    private static func leftMeanwhile(_ onSecond: Question, _ onFourth: Question) {
+        let fm = FileManager.default
+        var wrong: [Int] = []
+        var halfway = 0
+        for limit in 1..<12 {
+            guard let made = makeUp(onSecond, onFourth) else { return }
+            PageMoves.stop(after: limit, failing: true)
+            _ = try? PageEdits.delete([1], pdfURL: made.pdfURL, folder: made.folder)
+            PageMoves.stop(after: nil)
+            if PageMoves.unfinished(in: made.folder) {
+                halfway += 1
+                PageEdits.forget(in: made.folder)
+                let ready: Bool = PageMoves.ready(in: made.folder)
+                let placed: Bool = lines(made.folder, 5) == [1, 9, 3, 4, 0]
+                let others: Bool = rest(made.folder, onSecond.id) == "q4@2 b@3 marks 2"
+                if !ready || PageMoves.unfinished(in: made.folder) || !placed || !others { wrong.append(limit) }
+            }
+            try? fm.removeItem(at: made.folder)
+        }
+        note("a deletion left halfway is finished after the document was left", halfway > 3 && wrong.isEmpty, "\(halfway) halfway, wrong \(wrong)")
+
+        // (Closed to writing before anything is moved: neither the note nor a step can be written.)
+        if let made = makeUp(onSecond, onFourth) {
+            let folder: URL = made.folder
+            try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+            let done: Bool = PageMoves.shift(from: 1, pageCount: 5, by: 2, in: folder)
+            let left: Bool = PageMoves.unfinished(in: folder) && !PageMoves.ready(in: folder)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            let ready: Bool = PageMoves.ready(in: folder) && !PageMoves.unfinished(in: folder)
+            let moved: Bool = lines(folder, 7) == [1, 0, 0, 2, 9, 3, 4]
+            note("a change with no note is finished while the app runs", !done && left && ready && moved, "\(lines(folder, 7))")
+            try? fm.removeItem(at: folder)
+        }
     }
 
     // MARK: the shelf's list

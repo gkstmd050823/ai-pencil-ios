@@ -121,15 +121,12 @@ struct PageMoves: Codable {
 
     private static let lock = NSLock()
     /// The folders in which a change was left unfinished since the app started, with no note written.
-    private static var troubled = Set<String>()
+    /// With the change as far as it had come, to be finished from here while the app still runs.
+    private static var troubled: [String: PageMoves] = [:]
 
-    private static func setTroubled(_ folder: URL, _ value: Bool) {
+    private static func setTroubled(_ folder: URL, _ moves: PageMoves?) {
         lock.lock()
-        if value {
-            troubled.insert(folder.path)
-        } else {
-            troubled.remove(folder.path)
-        }
+        troubled[folder.path] = moves
         lock.unlock()
     }
 
@@ -137,7 +134,7 @@ struct PageMoves: Codable {
     static func unfinished(in folder: URL) -> Bool {
         if FileManager.default.fileExists(atPath: journal(in: folder).path) { return true }
         lock.lock()
-        let left: Bool = troubled.contains(folder.path)
+        let left: Bool = troubled[folder.path] != nil
         lock.unlock()
         return left
     }
@@ -146,8 +143,17 @@ struct PageMoves: Codable {
     /// false is said when it still cannot be. (A new change begun over an unfinished one would write
     /// its note over the other's, and what was halfway would stay there.)
     static func ready(in folder: URL) -> Bool {
+        // (Formulas the disk has refused still have their old page numbers: they are written first, or they
+        // would be written over the renumbered ones after.)
+        guard Unsaved.settle(in: folder) else { return false }
         let url = journal(in: folder)
-        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            lock.lock()
+            let left: PageMoves? = troubled[folder.path]
+            lock.unlock()
+            guard var moves = left else { return true }
+            return run(&moves, in: folder, fresh: true)
+        }
         recover(in: folder, strays: false)
         let left: Bool = FileManager.default.fileExists(atPath: url.path)
         if left { DebugLog.write("pages: a change of page numbers is still unfinished; no other is begun") }
@@ -274,7 +280,7 @@ struct PageMoves: Codable {
                 }
             }
             try moves.finish(in: folder, noted: noted)
-            setTroubled(folder, false)
+            setTroubled(folder, nil)
             return true
         } catch is Stopped {
             // (The checks, stopping it as an app is stopped that is ended.)
@@ -287,7 +293,7 @@ struct PageMoves: Codable {
                 // (With how far it had come, so that it can be taken up from there.)
                 noted = (try? data.write(to: journal(in: folder), options: .atomic)) != nil
             }
-            setTroubled(folder, !noted)
+            setTroubled(folder, noted ? nil : moves)
             return false
         }
     }
@@ -303,6 +309,9 @@ struct PageMoves: Codable {
             map[pair[0]] = pair[1]
         }
         let goneSet = Set(gone)
+        if !gone.isEmpty, !fm.fileExists(atPath: kept.path) {
+            try fm.createDirectory(at: kept, withIntermediateDirectories: true)
+        }
 
         if stage == 0 {
             // The handwriting of the deleted pages is put away; the rest is moved aside, each file under

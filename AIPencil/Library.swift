@@ -646,7 +646,7 @@ final class Library: ObservableObject {
     func restorePages() async -> Bool {
         guard let removal else { return false }
         // (Nothing is put back while the disk refuses what was written since; it can be asked for again.)
-        guard Unsaved.settle(in: folder(for: removal.doc)) else { return false }
+        guard PageMoves.ready(in: folder(for: removal.doc)) else { return false }
         self.removal = nil
         let url = pdfURL(for: removal.doc)
         let directory = folder(for: removal.doc)

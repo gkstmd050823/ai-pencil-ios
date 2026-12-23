@@ -1385,11 +1385,15 @@ struct PDFInkView: UIViewRepresentable {
         var darkPaper = false
         /// Set when the document's pages are about to be renumbered: nothing more is written from here.
         var retired = false
+        /// The document's writing is halfway to other page numbers: its formulas stay as they are (the reading
+        /// screen takes no handwriting then). The page view is made anew when it has been finished.
+        private let halted: Bool
 
         init(store: DrawingStore, mathStore: MathStore) {
             self.store = store
             self.mathStore = mathStore
             self.math = mathStore.load()
+            self.halted = PageMoves.unfinished(in: store.folder)
         }
 
         /// Every canvas shares the undo history of the window it is in.
@@ -1485,7 +1489,7 @@ struct PDFInkView: UIViewRepresentable {
             overlay.penDrag?.isEnabled = choice.ownPen
             // (With the lasso a formula takes its touches itself; fingers that write, write.)
             canvas.formulasTake = choice.tool == .lasso
-            overlay.mathPress?.isEnabled = !fingerDraws && choice.tool != .lasso
+            overlay.mathPress?.isEnabled = !halted && !fingerDraws && choice.tool != .lasso
             // A tool that works on the canvas has the canvas show; any other, the app's pictures.
             settleInk(overlay)
             let pencil = NSNumber(value: UITouch.TouchType.pencil.rawValue)
@@ -4302,7 +4306,7 @@ struct PDFInkView: UIViewRepresentable {
 
         /// Dragging a formula moves it about its page; it cannot be dragged off the page.
         @objc private func dragMath(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view as? MathView, let overlay = view.superview as? PageOverlay else { return }
+            guard !halted, let view = gesture.view as? MathView, let overlay = view.superview as? PageOverlay else { return }
             if gesture.state == .began {
                 // (Where the drag began, not where it was first noticed.)
                 let now = gesture.location(in: view), moved = gesture.translation(in: view)
@@ -4354,7 +4358,7 @@ struct PDFInkView: UIViewRepresentable {
                     ])
                 }
             }
-            guard let view = interaction.view as? MathView else { return nil }
+            guard !halted, let view = interaction.view as? MathView else { return nil }
             let item = view.item
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 UIMenu(children: [
