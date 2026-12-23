@@ -191,7 +191,7 @@ struct ReaderView: View {
             }
         }
         .sheet(item: $navigator) { request in
-            NavigatorSheet(controller: controller, bookmarks: $bookmarks, editor: pageEditor, tab: request.tab, query: request.query)
+            NavigatorSheet(controller: controller, bookmarks: bookmarksToEdit, editor: pageEditor, tab: request.tab, query: request.query)
         }
         .alert("어떤 종이로 추가할까요?", isPresented: $askingPaper) {
             ForEach(PaperKind.allCases) { kind in
@@ -717,6 +717,11 @@ struct ReaderView: View {
 
     private func openNavigator(_ tab: NavigatorSheet.Tab, query: String = "") {
         navigator = NavigatorRequest(tab: tab, query: query)
+    }
+
+    /// The bookmarks as the navigator changes them: not while the pages are half moved (see [toggleBookmark]).
+    private var bookmarksToEdit: Binding<[Int]> {
+        Binding(get: { bookmarks }, set: { if !halted { bookmarks = $0 } })
     }
 
     private func toggleBookmark() {

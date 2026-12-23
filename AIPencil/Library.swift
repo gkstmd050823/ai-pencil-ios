@@ -562,6 +562,11 @@ final class Library: ObservableObject {
                 let shown = own + list.count
                 let place = min(max(at, 0), shown - 1)
                 let before = DocFile.ownPages(through: place, added: list, ownCount: own)
+                // (The file before this one may have left its page numbers halfway: they are finished first.)
+                guard PageMoves.ready(in: directory) else {
+                    failed += 1
+                    continue
+                }
                 // (The list of added pages, as it is to be for so many pages put in, is written first: once the
                 // PDF is changed it must not be refused, or what is written would stand on other pages.)
                 var staged: URL?
