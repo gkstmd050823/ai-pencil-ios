@@ -176,8 +176,11 @@ struct ShelfGrid: Layout {
     var rowSpacing: CGFloat = 22
 
     private func columns(in width: CGFloat) -> (count: Int, width: CGFloat) {
-        let count = max(1, Int((width + spacing) / (minimum + spacing)))
-        let each = min(maximum, (width - CGFloat(count - 1) * spacing) / CGFloat(count))
+        // (Asked how wide it could be, it is given no end of room: that has no whole number of columns, and
+        // taking one of it stopped the app.)
+        let room: CGFloat = width.isFinite ? min(max(width, 0), 100_000) : 100_000
+        let count = max(1, Int((room + spacing) / (minimum + spacing)))
+        let each = min(maximum, (room - CGFloat(count - 1) * spacing) / CGFloat(count))
         return (count, max(each, 10))
     }
 
@@ -195,7 +198,9 @@ struct ShelfGrid: Layout {
             height += tall + (index > 0 ? rowSpacing : 0)
             index = end
         }
-        return CGSize(width: width, height: height)
+        // (With no end of room: as wide as its cards in one row.)
+        let row: CGFloat = CGFloat(max(subviews.count, 1)) * (each + spacing) - spacing
+        return CGSize(width: width.isFinite ? width : row, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
