@@ -53,6 +53,11 @@ struct LibraryView: View {
                 }
             }
         }
+        .overlay(alignment: .top) { UnsavedNotice() }
+        // (Leaving the app may be the last that is seen of it.)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            Unsaved.retryAll()
+        }
         .alert("하지 못했어요", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("확인", role: .cancel) {}
         } message: {
@@ -245,6 +250,15 @@ struct LibraryView: View {
         guard !ranDemo, path.isEmpty else { return }
         ranDemo = true
         let arguments = ProcessInfo.processInfo.arguments
+        // ("-demoUnsaved": handwriting is saved into a folder that takes nothing, for a picture of what is said.)
+        if arguments.contains("-demoUnsaved") {
+            let closed = FileManager.default.temporaryDirectory.appendingPathComponent("closed-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: closed.path)
+            MathStore(folder: closed).save([
+                MathItem(page: 0, latex: "a", image: "a", x: 0, y: 0, width: 10, height: 10, red: 0, green: 0, blue: 0),
+            ])
+        }
         // ("-demoIncoming name.pdf": as if that file of the app's Documents folder had been handed over by
         // another app; with "-demoIncomingFor YES", as if it had been picked from inside the document on show.)
         if let name = UserDefaults.standard.string(forKey: "demoIncoming") {

@@ -430,6 +430,9 @@ jobs:
           shot 5-put-back 14 -sample -demoPage 1 -demoDeletePage -demoRestorePages
           shot 6-copied 12 -sample -demoPage 5 -demoCopyPage
           shot 7-list-after 10 -sample -demoNavigator pages
+          # What is said while the disk refuses what was written, over a document and over the shelf.
+          shot 8-refused 10 -sample -demoUnsaved
+          shot 9-refused-shelf 8 -demoUnsaved
           cp "$DATA/Documents/debug.log" pages/app-debug.log 2>/dev/null || true
           grep -E "^(page check|pages|end pull): " pages/app-debug.log || true
           if grep -q "^page check: .*FAILED" pages/app-debug.log; then echo "a check of deleting pages failed"; exit 1; fi

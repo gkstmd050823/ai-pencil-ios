@@ -509,6 +509,7 @@ final class Library: ObservableObject {
     /// Adds a page that becomes page [place] of the document (counted from zero), as large as page [like]
     /// is shown.
     func insertBlankPage(in doc: Doc, at place: Int, like: Int, paper: PaperKind = .blank) throws {
+        guard Unsaved.settle(in: folder(for: doc.id)) else { throw PageEditError.unsaved }
         guard PageMoves.ready(in: folder(for: doc.id)) else { throw ImportError.unsettled }
         forgetRemoval()
         let url = pdfURL(for: doc.id)
@@ -542,6 +543,7 @@ final class Library: ObservableObject {
     func insertPages(from sources: [URL], into doc: Doc, after index: Int) async throws -> (added: Int, failed: Int) {
         let url = pdfURL(for: doc.id)
         let directory = folder(for: doc.id)
+        guard Unsaved.settle(in: directory) else { throw PageEditError.unsaved }
         guard PageMoves.ready(in: directory) else { throw ImportError.unsettled }
         forgetRemoval()
         let result = await Task.detached(priority: .userInitiated) { () -> (added: Int, failed: Int) in
@@ -564,7 +566,11 @@ final class Library: ObservableObject {
                     failed += 1
                     continue
                 }
-                DocFile.replaceAdded(DocFile.relisted(list, ownCount: own, after: place, by: count), of: url)
+                do {
+                    try DocFile.replaceAdded(DocFile.relisted(list, ownCount: own, after: place, by: count), of: url)
+                } catch {
+                    DebugLog.write("pages: the list of added pages could not be written (\(error.localizedDescription))")
+                }
                 PageMoves.shift(from: place + 1, pageCount: shown, by: count, in: directory)
                 DebugLog.write("pages: \(count) put in after page \(place + 1) of \(shown)")
                 at = place + count
@@ -619,6 +625,8 @@ final class Library: ObservableObject {
     @MainActor
     func restorePages() async -> Bool {
         guard let removal else { return false }
+        // (Nothing is put back while the disk refuses what was written since; it can be asked for again.)
+        guard Unsaved.settle(in: folder(for: removal.doc)) else { return false }
         self.removal = nil
         let url = pdfURL(for: removal.doc)
         let directory = folder(for: removal.doc)
@@ -656,7 +664,7 @@ final class Library: ObservableObject {
                 guard PDFCopy.write([(url, [number])], to: single) else { throw ImportError.cannotAdd }
                 _ = try await insertPages(from: [single], into: doc, after: index)
             }
-            PageEdits.copyWriting(from: index, to: index + 1, folder: directory)
+            guard PageEdits.copyWriting(from: index, to: index + 1, folder: directory) else { throw ImportError.unwritable }
             made += 1
         }
         return made
@@ -680,6 +688,7 @@ final class Library: ObservableObject {
         closeTab(doc.id)
         Self.forgetPage(of: doc.id)
         docs.removeAll { $0.id == doc.id }
+        Unsaved.forget(in: folder(for: doc.id))
         try? FileManager.default.removeItem(at: folder(for: doc.id))
         save()
     }

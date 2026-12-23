@@ -16,11 +16,14 @@ enum PageEditError: LocalizedError {
     case cannotRewrite
     /// An earlier change of page numbers is still unfinished (see [PageMoves.ready]).
     case unsettled
+    /// The disk refuses what was last written on the pages (see [Unsaved.settle]).
+    case unsaved
 
     var errorDescription: String? {
         switch self {
         case .lastPage: return "문서에는 쪽이 하나는 남아 있어야 해요."
         case .cannotRewrite: return "이 쪽은 지울 수 없어요. 문서가 암호로 잠겨 있거나 손상됐을 수 있어요."
+        case .unsaved: return "필기를 저장하지 못해 쪽을 바꾸지 않았어요. 아이패드에 남은 공간을 확인해 주세요."
         case .unsettled: return "앞서 쪽 번호를 바꾸던 일이 끝나지 않았어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열어 주세요."
         }
     }
@@ -58,6 +61,7 @@ enum PageEdits {
     /// pages there were. Nothing of the document may be open meanwhile.
     static func delete(_ indices: [Int], pdfURL: URL, folder: URL) throws -> (pages: [Int], before: Int) {
         let fm = FileManager.default
+        guard Unsaved.settle(in: folder) else { throw PageEditError.unsaved }
         guard PageMoves.ready(in: folder) else { throw PageEditError.unsettled }
         guard let own = PDFDocument(url: pdfURL)?.pageCount, own > 0 else { throw ImportError.unreadable }
         let list = DocFile.addedPages(of: pdfURL)
@@ -128,7 +132,27 @@ enum PageEdits {
                 throw PageEditError.cannotRewrite
             }
         }
-        DocFile.replaceAdded(listKept, of: pdfURL)
+        do {
+            try DocFile.replaceAdded(listKept, of: pdfURL)
+        } catch {
+            // The list as it was goes with the PDF as it was: that one comes back, and nothing is deleted.
+            var asBefore = true
+            let old = kept.appendingPathComponent("document.pdf")
+            if newPDF != nil {
+                let beside = pdfURL.deletingLastPathComponent().appendingPathComponent("document.new.pdf")
+                do {
+                    try fm.moveItem(at: pdfURL, to: beside)
+                    try fm.moveItem(at: old, to: pdfURL)
+                } catch {
+                    asBefore = false
+                    if !fm.fileExists(atPath: pdfURL.path) { try? fm.moveItem(at: beside, to: pdfURL) }
+                }
+                try? fm.removeItem(at: beside)
+            }
+            if asBefore { try? fm.removeItem(at: kept) }
+            DebugLog.write("pages: the list of added pages could not be written (\(error.localizedDescription)); nothing is deleted")
+            throw ImportError.unwritable
+        }
 
         // What is written on the deleted pages (handwriting, formulas, bookmarks, the questions asked
         // there) is put away, and what is on the other pages takes their new numbers: as one change, taken
@@ -145,7 +169,7 @@ enum PageEdits {
     static func restore(pages gone: [Int], before: Int, pdfURL: URL, folder: URL) -> Bool {
         let fm = FileManager.default
         let kept = stash(in: folder)
-        guard fm.fileExists(atPath: kept.path), PageMoves.ready(in: folder) else { return false }
+        guard fm.fileExists(atPath: kept.path), Unsaved.settle(in: folder), PageMoves.ready(in: folder) else { return false }
         let oldPDF = kept.appendingPathComponent("document.pdf")
         if fm.fileExists(atPath: oldPDF.path) {
             let aside = pdfURL.deletingLastPathComponent().appendingPathComponent("document.old.pdf")
@@ -179,14 +203,17 @@ enum PageEdits {
     }
 
     /// What is written on page [from] (its handwriting and its formulas), written on page [to] as well.
-    static func copyWriting(from: Int, to: Int, folder: URL) {
+    /// False when the disk refused some of it.
+    @discardableResult
+    static func copyWriting(from: Int, to: Int, folder: URL) -> Bool {
+        var whole = true
         let fm = FileManager.default
         let drawings = DrawingStore(folder: folder)
         let ink = drawings.file(page: from)
         if fm.fileExists(atPath: ink.path) {
             let target = drawings.file(page: to)
             try? fm.removeItem(at: target)
-            try? fm.copyItem(at: ink, to: target)
+            if (try? fm.copyItem(at: ink, to: target)) == nil { whole = false }
         }
         let mathStore = MathStore(folder: folder)
         var formulas = mathStore.load()
@@ -204,8 +231,9 @@ enum PageEdits {
         }
         if !copies.isEmpty {
             formulas.append(contentsOf: copies)
-            mathStore.save(formulas)
+            if !mathStore.save(formulas) { whole = false }
         }
+        return whole
     }
 }
 
@@ -413,6 +441,7 @@ enum PageCheck {
 
         try? fm.removeItem(at: folder)
         stoppedHalfway(onSecond, onFourth, whole: whole)
+        refusals(onSecond, onFourth)
         strays(onSecond, onFourth)
         shelf()
         DebugLog.write("page check: done, \(failed) failed")
@@ -544,6 +573,89 @@ enum PageCheck {
         })
         let puttingInRight: Bool = puttingIn.count >= 10 && puttingIn.wrong.isEmpty
         note("putting pages in, stopped at each of \(puttingIn.count) steps and taken up again", puttingInRight, "wrong after stop \(puttingIn.wrong)")
+    }
+
+    // MARK: a disk that refuses
+
+    /// Handwriting and formulas the disk refuses are kept and shown, no page is moved while they are, and they
+    /// go to disk when it takes them again. (The folder is closed to writing, which the system refuses as it
+    /// does a write to a full disk.)
+    private static func refusals(_ onSecond: Question, _ onFourth: Question) {
+        let fm = FileManager.default
+        func open(_ folder: URL, _ yes: Bool) {
+            try? fm.setAttributes([.posixPermissions: yes ? 0o755 : 0o555], ofItemAtPath: folder.path)
+        }
+        func onDisk(_ folder: URL, _ page: Int) -> Int {
+            let file = DrawingStore(folder: folder).file(page: page)
+            guard let data = try? Data(contentsOf: file), let drawing = try? PKDrawing(data: data) else { return -1 }
+            return drawing.strokes.count
+        }
+        if let made = makeUp(onSecond, onFourth) {
+            let folder: URL = made.folder
+            let drawings = DrawingStore(folder: folder)
+            let formulas = MathStore(folder: folder)
+            let before: [MathItem] = formulas.load()
+            open(folder, false)
+            let first: Bool = drawings.save(ink(5), page: 0)
+            let second: Bool = formulas.save([])
+            note("a refused save says so", !first && !second && onDisk(folder, 0) == 1)
+            let shown: Bool = DrawingStore(folder: folder).load(page: 0)?.strokes.count == 5 && MathStore(folder: folder).load().isEmpty
+            note("what was refused is what is read", shown && Unsaved.any)
+            var why = ""
+            do {
+                _ = try PageEdits.delete([0], pdfURL: made.pdfURL, folder: folder)
+            } catch {
+                why = error.localizedDescription
+            }
+            let still: Bool = pages(made.pdfURL).count == 5 && drawings.load(page: 0)?.strokes.count == 5
+            note("no page is deleted while writing is refused", why == PageEditError.unsaved.localizedDescription && still, why)
+            open(folder, true)
+            drawings.save(ink(6), page: 0)
+            let settled: Bool = Unsaved.settle(in: folder)
+            let whole: Bool = onDisk(folder, 0) == 6 && !fm.fileExists(atPath: folder.appendingPathComponent("math.json").path)
+            note("it goes to disk when the disk takes it, the newest of it", settled && whole && !Unsaved.any, "\(onDisk(folder, 0)) lines, \(before.count) formulas before")
+
+            // A document deleted while something of it is refused leaves nothing to be tried again.
+            open(folder, false)
+            drawings.save(ink(7), page: 0)
+            let kept: Bool = Unsaved.any
+            open(folder, true)
+            try? fm.removeItem(at: folder)
+            Unsaved.retryAll()
+            note("nothing is kept of a document that is gone", kept && !Unsaved.any && !fm.fileExists(atPath: folder.path))
+        }
+        // The list of added pages refused, once the PDF has been written: the document is as it was.
+        if let made = makeUp(onSecond, onFourth) {
+            let folder: URL = made.folder
+            let list = DocFile.listURL(for: made.pdfURL)
+            let was: [String] = pages(made.pdfURL)
+            try? fm.setAttributes([.immutable: true], ofItemAtPath: list.path)
+            var refused = false
+            do {
+                _ = try PageEdits.delete([1], pdfURL: made.pdfURL, folder: folder)
+            } catch {
+                refused = true
+            }
+            let same: Bool = pages(made.pdfURL) == was && lines(folder, 5) == [1, 2, 9, 3, 4]
+            note("a list that is refused deletes nothing", refused && same, pages(made.pdfURL).joined(separator: " | "))
+            try? fm.setAttributes([.immutable: false], ofItemAtPath: list.path)
+            try? fm.removeItem(at: folder)
+        }
+        // A file that cannot be read is copied, once, before it is written over.
+        if let made = makeUp(onSecond, onFourth) {
+            let folder: URL = made.folder
+            let broken = Data("not a drawing".utf8)
+            let drawings = DrawingStore(folder: folder)
+            try? broken.write(to: drawings.file(page: 1))
+            try? broken.write(to: folder.appendingPathComponent("math.json"))
+            let nothing: Bool = drawings.load(page: 1) == nil && drawings.load(page: 1) == nil && MathStore(folder: folder).load().isEmpty
+            drawings.save(ink(3), page: 1)
+            MathStore(folder: folder).save([])
+            let names: [String] = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("unreadable-") }
+            let whole: Bool = names.allSatisfy { (try? Data(contentsOf: folder.appendingPathComponent($0))) == broken }
+            note("a file that cannot be read is copied before it is written over", nothing && names.count == 2 && whole && onDisk(folder, 1) == 3, names.sorted().joined(separator: " "))
+            try? fm.removeItem(at: folder)
+        }
     }
 
     // MARK: the shelf's list

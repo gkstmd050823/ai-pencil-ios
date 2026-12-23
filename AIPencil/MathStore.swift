@@ -44,16 +44,21 @@ struct MathStore {
     }
 
     func load() -> [MathItem] {
-        guard let data = try? Data(contentsOf: indexURL) else { return [] }
-        return (try? JSONDecoder().decode([MathItem].self, from: data)) ?? []
+        if let waiting = Unsaved.math.value(for: indexURL) { return waiting }
+        if let data = try? Data(contentsOf: indexURL), let items = try? JSONDecoder().decode([MathItem].self, from: data) { return items }
+        if FileManager.default.fileExists(atPath: indexURL.path) { Unreadable.found(indexURL) }
+        return []
     }
 
-    func save(_ items: [MathItem]) {
-        try? write(items)
+    /// False when the disk refused it: it is then kept in memory and tried again (see [Unsaved]).
+    @discardableResult
+    func save(_ items: [MathItem]) -> Bool {
+        Unsaved.math.save(items, to: indexURL)
     }
 
     /// The same, saying so when the list could not be written.
     func write(_ items: [MathItem]) throws {
+        try Unreadable.beforeWriting(indexURL)
         if items.isEmpty {
             if FileManager.default.fileExists(atPath: indexURL.path) {
                 try FileManager.default.removeItem(at: indexURL)

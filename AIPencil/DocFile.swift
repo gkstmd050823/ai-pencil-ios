@@ -69,12 +69,12 @@ enum DocFile {
     }
 
     /// Writes the list of added pages over the one that was there.
-    static func replaceAdded(_ pages: [AddedPage], of pdfURL: URL) {
+    static func replaceAdded(_ pages: [AddedPage], of pdfURL: URL) throws {
         let url = listURL(for: pdfURL)
         if pages.isEmpty {
-            try? FileManager.default.removeItem(at: url)
-        } else if let data = try? JSONEncoder().encode(pages) {
-            try? data.write(to: url, options: .atomic)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        } else {
+            try JSONEncoder().encode(pages).write(to: url, options: .atomic)
         }
     }
 
