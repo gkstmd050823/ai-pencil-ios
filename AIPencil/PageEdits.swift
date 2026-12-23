@@ -442,6 +442,7 @@ enum PageCheck {
         try? fm.removeItem(at: folder)
         stoppedHalfway(onSecond, onFourth, whole: whole)
         refusals(onSecond, onFourth)
+        renamed(onSecond, onFourth)
         strays(onSecond, onFourth)
         shelf()
         DebugLog.write("page check: done, \(failed) failed")
@@ -656,6 +657,33 @@ enum PageCheck {
             note("a file that cannot be read is copied before it is written over", nothing && names.count == 2 && whole && onDisk(folder, 1) == 3, names.sorted().joined(separator: " "))
             try? fm.removeItem(at: folder)
         }
+    }
+
+    /// Two files that cannot be read, one taking the other's name as a page is deleted: each has its copy. And
+    /// the list of added pages written beside the one there is, and put in its place.
+    private static func renamed(_ onSecond: Question, _ onFourth: Question) {
+        let fm = FileManager.default
+        guard let made = makeUp(onSecond, onFourth) else { return }
+        let folder: URL = made.folder
+        let drawings = DrawingStore(folder: folder)
+        let one = Data("not a drawing".utf8)
+        let other = Data("nor is this one".utf8)
+        try? one.write(to: drawings.file(page: 3))
+        try? other.write(to: drawings.file(page: 4))
+        _ = drawings.load(page: 3)
+        _ = try? PageEdits.delete([0], pdfURL: made.pdfURL, folder: folder)
+        _ = drawings.load(page: 3)
+        drawings.save(ink(2), page: 3)
+        let names: [String] = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("unreadable-") }
+        let kept: [Data] = names.compactMap { try? Data(contentsOf: folder.appendingPathComponent($0)) }
+        note("a file that takes another's name has a copy of its own", kept.contains(one) && kept.contains(other), names.sorted().joined(separator: " "))
+
+        let list: [AddedPage] = DocFile.addedPages(of: made.pdfURL)
+        let staged: URL? = try? DocFile.stage([], of: made.pdfURL)
+        let waiting: Bool = !list.isEmpty && DocFile.addedPages(of: made.pdfURL).count == list.count
+        let put: Bool = staged.map { DocFile.putStaged($0, of: made.pdfURL) } ?? false
+        note("a list written beside is put in place", waiting && put && DocFile.addedPages(of: made.pdfURL).isEmpty)
+        try? fm.removeItem(at: folder)
     }
 
     // MARK: the shelf's list

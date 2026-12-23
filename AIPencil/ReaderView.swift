@@ -55,7 +55,11 @@ struct ReaderView: View {
     @AppStorage("panelShare") private var panelShare = 0.44
     @State private var liveShare: Double?
     /// Reading only: fingers scroll and nothing else, and the pen is the AI pen whatever tool is in hand.
-    @AppStorage("readOnly") private var readOnly = false
+    @AppStorage("readOnly") private var readOnlySet = false
+    /// The writing on the pages is halfway to other page numbers (see [PageMoves]): what is written now could
+    /// be moved to another page, or written over, when that is finished. Nothing is taken until it has been.
+    @State private var halted = false
+    private var readOnly: Bool { readOnlySet || halted }
     /// Asking which pages to export, and what was typed.
     @State private var askingPages = false
     @State private var pagesText = ""
@@ -227,6 +231,8 @@ struct ReaderView: View {
         }
         .onChange(of: showingOptions) {
             Diagnostics.shared.step(showingOptions ? "tool settings opened" : "tool settings closed")
+            // (The notice of a refused save stands where they open.)
+            UnsavedState.shared.yields = showingOptions
         }
         .onChange(of: showingSettings) {
             Diagnostics.shared.step(showingSettings ? "settings opened" : "settings closed")
@@ -239,6 +245,7 @@ struct ReaderView: View {
         }
         .onDisappear {
             InkChoice.saveWaiting()
+            UnsavedState.shared.yields = false
             if library.showing == doc.id {
                 library.showing = nil
                 library.pageOnShow = nil
@@ -338,7 +345,8 @@ struct ReaderView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Button("끄기") {
-                    readOnly = false
+                    readOnlySet = false
+                    if halted { tryPagesAgain() }
                 }
                 .font(.footnote.weight(.semibold))
             }
@@ -372,7 +380,8 @@ struct ReaderView: View {
         Binding(
             get: { readOnly },
             set: { on in
-                readOnly = on
+                readOnlySet = on
+                if !on, halted { tryPagesAgain() }
                 Diagnostics.shared.step(on ? "reading only" : "reading and writing")
             }
         )
@@ -767,7 +776,7 @@ struct ReaderView: View {
         }
         controller.endPullAllowed = {
             // (Asked of the settings themselves: this is called long after this screen was drawn.)
-            !UserDefaults.standard.bool(forKey: "readOnly")
+            !UserDefaults.standard.bool(forKey: "readOnly") && !PageMoves.unfinished(in: folder)
         }
         controller.onEndPull = {
             pulledPastEnd()
@@ -783,6 +792,11 @@ struct ReaderView: View {
         controller.onCopiedText = { _ in
             notice = "복사했어요"
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { notice = nil }
+        }
+        if PageMoves.unfinished(in: folder) {
+            _ = PageMoves.ready(in: folder)
+            reloadToken = UUID()
+            warnIfPagesUnsettled()
         }
         bookmarks = BookmarkStore(folder: folder).load()
         // Noted as opened once the screen has settled: it reorders the shelf this screen came from,
@@ -825,8 +839,17 @@ struct ReaderView: View {
     /// What is written on the pages could not all be given its new page numbers (no room left on the iPad,
     /// most likely): said, with what puts it right.
     private func warnIfPagesUnsettled() {
-        guard errorText == nil, PageMoves.unfinished(in: folder) else { return }
-        errorText = "쪽 번호를 바꾸다가 멈췄어요. 필기가 다른 쪽에 보일 수 있어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열면 이어서 옮겨요."
+        halted = PageMoves.unfinished(in: folder)
+        guard errorText == nil, halted else { return }
+        errorText = "쪽 번호를 바꾸다가 멈췄어요. 필기가 다른 쪽에 보일 수 있어서, 다 옮길 때까지 읽기만 할 수 있어요. 아이패드에 남은 공간을 확인하고 앱을 다시 열면 이어서 옮겨요."
+    }
+
+    /// A change of page numbers that was left halfway is taken up again; done, the pages are opened afresh.
+    private func tryPagesAgain() {
+        let shown = controller.currentPageIndex ?? startPage
+        putAway()
+        _ = PageMoves.ready(in: folder)
+        comeBack(to: shown)
     }
 
     /// Says for a few seconds that pages were added or deleted, with a way to take it back.

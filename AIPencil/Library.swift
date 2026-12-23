@@ -562,14 +562,31 @@ final class Library: ObservableObject {
                 let shown = own + list.count
                 let place = min(max(at, 0), shown - 1)
                 let before = DocFile.ownPages(through: place, added: list, ownCount: own)
+                // (The list of added pages, as it is to be for so many pages put in, is written first: once the
+                // PDF is changed it must not be refused, or what is written would stand on other pages.)
+                var staged: URL?
+                var stagedFor = 0
+                if !list.isEmpty {
+                    stagedFor = PDFDocument(url: source)?.pageCount ?? 0
+                    staged = try? DocFile.stage(DocFile.relisted(list, ownCount: own, after: place, by: stagedFor), of: url)
+                    guard staged != nil else {
+                        failed += 1
+                        continue
+                    }
+                }
                 guard let count = PDFCopy.insert(source, into: url, afterPages: before) else {
+                    if let staged { try? FileManager.default.removeItem(at: staged) }
                     failed += 1
                     continue
                 }
-                do {
-                    try DocFile.replaceAdded(DocFile.relisted(list, ownCount: own, after: place, by: count), of: url)
-                } catch {
-                    DebugLog.write("pages: the list of added pages could not be written (\(error.localizedDescription))")
+                if let staged {
+                    var listed: Bool = DocFile.putStaged(staged, of: url)
+                    if count != stagedFor {
+                        // (More or fewer than the file said it had.)
+                        let right = DocFile.relisted(list, ownCount: own, after: place, by: count)
+                        listed = (try? DocFile.replaceAdded(right, of: url)) != nil
+                    }
+                    if !listed { DebugLog.write("pages: the list of added pages could not be put in place") }
                 }
                 PageMoves.shift(from: place + 1, pageCount: shown, by: count, in: directory)
                 DebugLog.write("pages: \(count) put in after page \(place + 1) of \(shown)")
@@ -606,9 +623,12 @@ final class Library: ObservableObject {
     /// be open meanwhile.
     @MainActor
     func deletePages(_ indices: [Int], of doc: Doc) async throws {
-        forgetRemoval()
         let url = pdfURL(for: doc.id)
         let directory = folder(for: doc.id)
+        // (Asked first: when nothing can be deleted now, the pages deleted before can still be put back.)
+        guard Unsaved.settle(in: directory) else { throw PageEditError.unsaved }
+        guard PageMoves.ready(in: directory) else { throw PageEditError.unsettled }
+        forgetRemoval()
         let done = try await Task.detached(priority: .userInitiated) {
             try PageEdits.delete(indices, pdfURL: url, folder: directory)
         }.value
@@ -664,6 +684,8 @@ final class Library: ObservableObject {
                 guard PDFCopy.write([(url, [number])], to: single) else { throw ImportError.cannotAdd }
                 _ = try await insertPages(from: [single], into: doc, after: index)
             }
+            // (Half moved, the numbers are not yet those the copy would be written under.)
+            guard !PageMoves.unfinished(in: directory) else { throw PageEditError.unsettled }
             guard PageEdits.copyWriting(from: index, to: index + 1, folder: directory) else { throw ImportError.unwritable }
             made += 1
         }

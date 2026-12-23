@@ -45,12 +45,16 @@ final class Unwritten<Value> {
     @discardableResult
     func retry(in folder: URL? = nil) -> Bool {
         if isEmpty { return true }
-        writing.lock()
-        defer { writing.unlock() }
         var all = true
         for entry in entries(in: folder) {
-            let done: Bool = put(entry.value, entry.url)
-            if !done { all = false }
+            // (Let go between two files, for a save that is waiting; what is kept is looked up again each time,
+            // as something newer may have been written or kept meanwhile.)
+            writing.lock()
+            if let now = value(for: entry.url) {
+                let done: Bool = put(now, entry.url)
+                if !done { all = false }
+            }
+            writing.unlock()
         }
         return all
     }
@@ -126,6 +130,25 @@ enum Unsaved {
         math.retry()
     }
 
+    /// The app is being left, which may be the last that is seen of it: tried once more, off the main thread,
+    /// with the time the iPad gives for finishing up.
+    @MainActor
+    static func retryOnLeaving() {
+        guard any else { return }
+        let app = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        func finish() {
+            if task == .invalid { return }
+            app.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = app.beginBackgroundTask { finish() }
+        DispatchQueue.global(qos: .userInitiated).async {
+            retryAll()
+            DispatchQueue.main.async { finish() }
+        }
+    }
+
     static func forget(in folder: URL) {
         ink.forget(in: folder)
         math.forget(in: folder)
@@ -171,6 +194,13 @@ enum Unreadable {
         copied[url.path] = copy(url)
     }
 
+    /// The pages of the document take other numbers: another file stands under each name from now on.
+    static func forget(in folder: URL) {
+        lock.lock()
+        for path in Array(copied.keys) where path.hasPrefix(folder.path + "/") { copied.removeValue(forKey: path) }
+        lock.unlock()
+    }
+
     /// Refuses the write while there is no copy.
     static func beforeWriting(_ url: URL) throws {
         lock.lock()
@@ -182,13 +212,14 @@ enum Unreadable {
         copied.removeValue(forKey: url.path)
     }
 
-    /// (Named by when the file was last written: read again the next time the app runs, it is not copied again.)
+    /// (Named by when the file was last written and its size: read again the next time the app runs, it is not copied again.)
     private static func copy(_ url: URL) -> Bool {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return true }
         let facts: [FileAttributeKey: Any] = (try? fm.attributesOfItem(atPath: url.path)) ?? [:]
         let written: Double = (facts[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let name = "unreadable-\(Int(written))-" + url.lastPathComponent
+        let size: Int = (facts[.size] as? Int) ?? 0
+        let name = "unreadable-\(Int(written))-\(size)-" + url.lastPathComponent
         let target = url.deletingLastPathComponent().appendingPathComponent(name)
         if fm.fileExists(atPath: target.path) { return true }
         do {
@@ -205,6 +236,8 @@ enum Unreadable {
 final class UnsavedState: ObservableObject {
     static let shared = UnsavedState()
     @Published var on = false
+    /// The settings of a tool are open where the notice stands: it waits until they are put away.
+    @Published var yields = false
 }
 
 /// Said over whatever is on screen for as long as the disk refuses what was written.
@@ -212,28 +245,46 @@ struct UnsavedNotice: View {
     @ObservedObject private var state = UnsavedState.shared
 
     var body: some View {
-        if state.on {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("필기를 저장하지 못하고 있어요")
-                        .font(.subheadline.weight(.semibold))
+        if state.on, !state.yields { UnsavedCard() }
+    }
+}
+
+/// Only its button takes touches: a line begun on the rest of it is written on the page under it. After a
+/// few seconds one line is left of it, so that it hides as little of the page as it can.
+private struct UnsavedCard: View {
+    @State private var folded = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("필기를 저장하지 못하고 있어요")
+                    .font(.subheadline.weight(.semibold))
+                if !folded {
                     Text("아이패드에 남은 공간을 확인해 주세요. 저장될 때까지 앱을 닫지 마세요.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Button("다시 저장") {
-                    DispatchQueue.global(qos: .userInitiated).async { Unsaved.retryAll() }
-                }
-                .font(.subheadline.weight(.semibold))
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            // (Clear of the reading screen's top bar and of the tool bar under it.)
-            .padding(.top, 126)
-            .padding(.horizontal, 16)
+            .allowsHitTesting(false)
+            Button("다시 저장") {
+                DispatchQueue.global(qos: .userInitiated).async { Unsaved.retryAll() }
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, folded ? 6 : 10)
+        .background {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                .allowsHitTesting(false)
+        }
+        // (Clear of the reading screen's top bar and of the tool bar under it.)
+        .padding(.top, 126)
+        .padding(.horizontal, 16)
+        .task {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if !Task.isCancelled { folded = true }
         }
     }
 }

@@ -258,6 +258,7 @@ struct PageMoves: Codable {
 
     @discardableResult
     private static func run(_ moves: inout PageMoves, in folder: URL, fresh: Bool) -> Bool {
+        Unreadable.forget(in: folder)
         // Whether the note of the change is on disk.
         var noted = !fresh
         do {

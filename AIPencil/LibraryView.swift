@@ -56,7 +56,7 @@ struct LibraryView: View {
         .overlay(alignment: .top) { UnsavedNotice() }
         // (Leaving the app may be the last that is seen of it.)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            Unsaved.retryAll()
+            Unsaved.retryOnLeaving()
         }
         .alert("하지 못했어요", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("확인", role: .cancel) {}

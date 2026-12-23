@@ -68,6 +68,18 @@ enum DocFile {
         return out
     }
 
+    /// The list written beside the one there is, to be put in its place by [putStaged], which needs no room on
+    /// the disk: for a change that must not be begun when its list cannot be written after.
+    static func stage(_ pages: [AddedPage], of pdfURL: URL) throws -> URL {
+        let beside = pdfURL.deletingLastPathComponent().appendingPathComponent("pages.new.json")
+        try JSONEncoder().encode(pages).write(to: beside, options: .atomic)
+        return beside
+    }
+
+    static func putStaged(_ beside: URL, of pdfURL: URL) -> Bool {
+        rename(beside.path, listURL(for: pdfURL).path) == 0
+    }
+
     /// Writes the list of added pages over the one that was there.
     static func replaceAdded(_ pages: [AddedPage], of pdfURL: URL) throws {
         let url = listURL(for: pdfURL)
