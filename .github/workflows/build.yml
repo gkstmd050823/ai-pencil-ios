@@ -431,11 +431,25 @@ jobs:
           shot 6-copied 12 -sample -demoPage 5 -demoCopyPage
           shot 7-list-after 10 -sample -demoNavigator pages
           # What is said while the disk refuses what was written, over a document and over the shelf.
+          # (Whether the app is still there is noted: a picture of the home screen does not say why.)
+          alive() {
+            if pgrep -f "AIPencil.app/AIPencil" >/dev/null; then echo "$1: running"; else echo "$1: GONE"; touch pages/gone; fi
+          }
           shot 8-refused 10 -sample -demoUnsaved
+          alive 8-refused
           shot 9-refused-shelf 8 -demoUnsaved
+          alive 9-refused-shelf
+          shot 10-shelf 8
+          alive 10-shelf
+          shot 11-refused-shelf 8 -demoUnsaved
+          alive 11-refused-shelf
+          sleep 5
+          cp ~/Library/Logs/DiagnosticReports/AIPencil* pages/ 2>/dev/null || echo "no crash reports"
+          xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'eventMessage CONTAINS "app.aipencil.ios" AND (eventMessage CONTAINS "exit" OR eventMessage CONTAINS "terminat" OR eventMessage CONTAINS "crash")' 2>/dev/null | tail -60 > pages/ends.log || true
           cp "$DATA/Documents/debug.log" pages/app-debug.log 2>/dev/null || true
           grep -E "^(page check|pages|end pull): " pages/app-debug.log || true
           if grep -q "^page check: .*FAILED" pages/app-debug.log; then echo "a check of deleting pages failed"; exit 1; fi
+          if [ -e pages/gone ]; then echo "the app was gone when its picture was taken"; exit 1; fi
           if ! grep -q "^page check: done, 0 failed" pages/app-debug.log; then echo "the checks of deleting pages did not run to the end"; exit 1; fi
           xcrun simctl shutdown "$UDID" || true
 
