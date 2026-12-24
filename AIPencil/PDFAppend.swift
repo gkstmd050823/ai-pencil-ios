@@ -459,6 +459,8 @@ final class PDFReader {
     private(set) var start = 0
     private var cache: [Int: PDFValue] = [:]
     private var packs: [Int: (body: [UInt8], places: [(number: Int, at: Int)])] = [:]
+    /// The objects being looked up now, one for the sake of another.
+    private var looking = Set<Int>()
 
     /// The largest object number this code is willing to believe.
     private static let most = 50_000_000
@@ -697,6 +699,9 @@ final class PDFReader {
     /// Object [number], or null when the file has no such object.
     func get(_ number: Int) throws -> PDFValue {
         if let kept = cache[number] { return kept }
+        // (A broken file can have a stream give itself as its own length: that would never come to an end.)
+        guard looking.insert(number).inserted else { throw PDFAppendError("object \(number) is needed to read itself") }
+        defer { looking.remove(number) }
         var value = PDFValue.null
         switch entries[number] {
         case .at(let offset, _)?:

@@ -166,6 +166,18 @@ private struct EpubPage: UIViewRepresentable {
             style(webView)
         }
 
+        /// The system ended the process that draws the chapter: the chapter is loaded again.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard let file = asked else { return }
+            let access = parent.root
+            let view = webView
+            MainActor.assumeIsolated {
+                WebGuard.load(view) { web in
+                    _ = web.loadFileURL(file, allowingReadAccessTo: access)
+                }
+            }
+        }
+
         func webView(
             _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void

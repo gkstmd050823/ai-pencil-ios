@@ -150,6 +150,9 @@ final class AskSession: ObservableObject {
         else { return }
         if messages.isEmpty {
             messages = store?.loadMessages(for: question.id) ?? []
+            // (Kept while a follow-up was under way that then failed: it has no answer, and is not in the
+            // question's turns either.)
+            if messages.count > 1, messages.last?["role"] as? String == "user" { messages.removeLast() }
         }
         guard !messages.isEmpty else {
             show(question.id) {
@@ -203,7 +206,11 @@ final class AskSession: ObservableObject {
     /// Takes the mark off the page, or puts it back. The explanation is kept either way.
     func setMarkHidden(_ id: UUID, _ hidden: Bool) {
         amend(id) { $0.markHidden = hidden }
-        if id != draftID, let question = find(id) { store?.save(question) }
+        if id != draftID, var question = find(id) {
+            // (A follow-up that has no answer yet is not kept on disk: see settle.)
+            if question.turns.last?.fromUser == true { question.turns.removeLast() }
+            store?.save(question)
+        }
     }
 
     func delete(_ id: UUID) {
@@ -297,6 +304,8 @@ final class AskSession: ObservableObject {
                     throw ClaudeError(message: "답이 비어 있어요. 다시 시도해 주세요.")
                 }
             } catch let error as ClaudeError {
+                // (Stopped meanwhile: the conversation is another question's by now.)
+                try Task.checkCancellation()
                 // An answer that is not kept is not part of the conversation either: asking again sends
                 // the question as it stood.
                 if messages.count > sent { messages.removeSubrange(sent...) }
@@ -349,6 +358,7 @@ final class AskSession: ObservableObject {
         } catch is CancellationError {
             // Stopped on purpose: another question took its place, or the panel was closed.
         } catch let error as ClaudeError {
+            if Task.isCancelled { return }
             DebugLog.write("failed: \(error.message)")
             show(id) {
                 $0.phase = .error
@@ -358,6 +368,7 @@ final class AskSession: ObservableObject {
                 $0.searching = false
             }
         } catch {
+            if Task.isCancelled { return }
             let message = error.localizedDescription
             show(id) {
                 $0.phase = .error
@@ -383,7 +394,11 @@ final class AskSession: ObservableObject {
             do {
                 let body = Claude.body(settings: settings, docText: docText, messages: messages, webSearch: webSearch)
                 last = try await listen(id, to: Claude.request(key: key, model: settings.model, body: body), after: words)
+                // The answer may have come in just as another question took this one's place: [messages] is
+                // that one's then, and nothing of this answer goes into it.
+                try Task.checkCancellation()
             } catch let error as ClaudeError where error.status == 400 && parts.isEmpty {
+                try Task.checkCancellation()
                 if webSearch, error.message.range(of: "search", options: .caseInsensitive) != nil {
                     // An organisation can switch web search off; the request is then turned down whole.
                     // The question is worth answering without it.

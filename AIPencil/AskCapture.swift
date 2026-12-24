@@ -239,22 +239,38 @@ enum DocText {
     private struct Saved: Codable {
         var pageCount: Int
         var pages: [String]
+        /// What the document was when it was read (see [stamp]). None in what earlier versions kept.
+        var stamp: String?
+    }
+
+    /// Tells one state of a document's pages from another: the file's size and when it was written, and
+    /// where its added pages stand. (The number of pages alone does not: with one page deleted and
+    /// another added, the text kept was another page's from there on.)
+    private static func stamp(of pdfURL: URL) -> String {
+        let facts = try? FileManager.default.attributesOfItem(atPath: pdfURL.path)
+        let size = (facts?[.size] as? NSNumber)?.int64Value ?? -1
+        let written = (facts?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let added = DocFile.addedPages(of: pdfURL).map { String($0.index) }.joined(separator: ",")
+        return "\(size) \(written) \(added)"
     }
 
     /// The text of every page. Reading a long document takes a while, so the result is kept beside the
-    /// document and used again as long as the number of pages is the same.
+    /// document and used again as long as the document's pages are the same.
     static func load(pdfURL: URL, folder: URL) -> [String] {
+        let stamp = Self.stamp(of: pdfURL)
         guard let document = DocFile.open(pdfURL) else { return [] }
         let cache = folder.appendingPathComponent("text.json")
         if let data = try? Data(contentsOf: cache), let saved = try? JSONDecoder().decode(Saved.self, from: data),
-           saved.pageCount == document.pageCount {
+           saved.pageCount == document.pageCount, saved.stamp == stamp {
             return saved.pages
         }
         var pages: [String] = []
         for index in 0..<document.pageCount {
             pages.append(document.page(at: index)?.string ?? "")
         }
-        if let data = try? JSONEncoder().encode(Saved(pageCount: pages.count, pages: pages)) {
+        // (Pages changed while it was being read: this is not the text of the document as it is now.)
+        guard Self.stamp(of: pdfURL) == stamp else { return pages }
+        if let data = try? JSONEncoder().encode(Saved(pageCount: pages.count, pages: pages, stamp: stamp)) {
             try? data.write(to: cache, options: .atomic)
         }
         return pages

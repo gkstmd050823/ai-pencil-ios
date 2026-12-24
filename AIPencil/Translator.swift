@@ -15,8 +15,11 @@ final class Translator: ObservableObject {
     /// Whether the words were longer than is sent in one go, and so cut.
     @Published private(set) var cut = false
     private var task: Task<Void, Never>?
-    /// What has been translated while this document is open: asked for again, it is shown at once.
+    /// What has been translated while this document is open, by the language and the words: asked for
+    /// again, it is shown at once.
     private var known: [String: String] = [:]
+    /// The language the words on the card were asked for in.
+    private var asked = ""
 
     /// [text] with any tag of the kind it is sent in made harmless: picked words that hold "</고른_글>"
     /// would otherwise end the tag early, and what came after would read as words spoken to the model.
@@ -45,26 +48,28 @@ final class Translator: ObservableObject {
         let whole = picked.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !whole.isEmpty else { return }
         let text = String(whole.prefix(Self.limit))
-        if text == source, failure == nil { return }
+        let language = AISettings.current.language
+        if text == source, language == asked, failure == nil { return }
         task?.cancel()
         source = text
+        asked = language
         cut = text.count < whole.count
         failure = nil
-        if let done = known[text] {
+        let key = language + "\n" + text
+        if let done = known[key] {
             result = done
             working = false
             return
         }
         result = ""
         working = true
-        let language = AISettings.current.language
         Diagnostics.shared.step("translation asked")
         task = Task { @MainActor [weak self] in
             do {
-                guard let key = KeyStore.load() ?? (Claude.usesStandIn ? "stand-in-key" : nil) else {
+                guard let apiKey = KeyStore.load() ?? (Claude.usesStandIn ? "stand-in-key" : nil) else {
                     throw ClaudeError(message: "Claude API 키가 아직 없어요. 설정에서 키를 입력하면 번역을 받을 수 있어요.", needsKey: true)
                 }
-                let request = try Claude.request(key: key, model: Self.model, body: Self.body(text, language: language))
+                let request = try Claude.request(key: apiKey, model: Self.model, body: Self.body(text, language: language))
                 var all = ""
                 for try await event in Claude.stream(request) {
                     guard case .text(let words) = event else { continue }
@@ -77,7 +82,7 @@ final class Translator: ObservableObject {
                 if all.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.failure = ClaudeError(message: "번역이 비어 있어요. 다시 시도해 주세요.")
                 } else {
-                    self.known[text] = all
+                    self.known[key] = all
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.source == text else { return }

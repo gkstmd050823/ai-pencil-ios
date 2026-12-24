@@ -74,6 +74,22 @@ struct ExplainWeb: UIViewRepresentable {
             }
         }
 
+        /// The system ended the process that draws the panel (short of memory, or long in the background):
+        /// the panel was empty from then on. Its page is loaded again and given what it showed.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            ready = false
+            if waiting == nil { waiting = shown }
+            shown = nil
+            DebugLog.write("web: the panel's web view was ended by the system; its page is loaded again")
+            guard let folder = Bundle.main.url(forResource: "Web", withExtension: nil) else { return }
+            let view = webView
+            MainActor.assumeIsolated {
+                WebGuard.load(view) { web in
+                    _ = web.loadFileURL(folder.appendingPathComponent("explain.html"), allowingReadAccessTo: folder)
+                }
+            }
+        }
+
         // A link in an answer opens in the browser; the panel itself never leaves its page.
         func webView(
             _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

@@ -114,7 +114,13 @@ enum PageEdits {
         try fm.createDirectory(at: kept, withIntermediateDirectories: true)
         let listURL = DocFile.listURL(for: pdfURL)
         if fm.fileExists(atPath: listURL.path) {
-            try? fm.copyItem(at: listURL, to: kept.appendingPathComponent("pages.json"))
+            do {
+                try fm.copyItem(at: listURL, to: kept.appendingPathComponent("pages.json"))
+            } catch {
+                // (Without it the added pages could not be put back: nothing is deleted.)
+                try? fm.removeItem(at: kept)
+                throw ImportError.unwritable
+            }
         }
         if let newPDF {
             // Written beside the file and then put in its place; the file as it was is kept.
@@ -447,6 +453,7 @@ enum PageCheck {
         renamed(onSecond, onFourth)
         leftMeanwhile(onSecond, onFourth)
         strays(onSecond, onFourth)
+        words(onSecond, onFourth)
         shelf()
         DebugLog.write("page check: done, \(failed) failed")
     }
@@ -813,5 +820,28 @@ enum PageCheck {
         let right: Bool = did && placed && untouched && apart == 1 && onTheWay == 0
         note("handwriting left on its way is put on its page, or kept apart", right, names.sorted().joined(separator: " "))
         try? fm.removeItem(at: folder)
+    }
+
+    /// The text kept beside a document is the document's as it is now, also when a page has gone and another
+    /// has come, and there are as many pages as before.
+    private static func words(_ onSecond: Question, _ onFourth: Question) {
+        guard let made = makeUp(onSecond, onFourth) else { return }
+        let folder: URL = made.folder
+        let pdfURL: URL = made.pdfURL
+        func said() -> [String] {
+            DocText.load(pdfURL: pdfURL, folder: folder).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        let before: [String] = said()
+        let again: [String] = said()
+        note("text of the pages", before == ["page 1", "page 2", "", "page 3", "page 4"] && again == before, before.joined(separator: " | "))
+        do {
+            _ = try PageEdits.delete([1], pdfURL: pdfURL, folder: folder)
+            try DocFile.add(AddedPage(index: 0, paper: .blank, width: 400, height: 560), to: pdfURL)
+            let after: [String] = said()
+            note("text of the pages after one went and one came", after == ["", "page 1", "", "page 3", "page 4"], after.joined(separator: " | "))
+        } catch {
+            note("text of the pages after one went and one came", false, "\(error)")
+        }
+        try? FileManager.default.removeItem(at: folder)
     }
 }

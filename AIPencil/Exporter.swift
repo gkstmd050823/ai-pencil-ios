@@ -68,6 +68,22 @@ enum Exporter {
         return made ? fewer : nil
     }
 
+    /// [name], or as much of its beginning as the disk takes in a file's name with what is put after it.
+    /// (The disk counts bytes, and a Korean letter is three or more: a long title could not be exported.)
+    static func fitting(_ name: String) -> String {
+        let fm = FileManager.default
+        var short = name
+        while short.count > 20 {
+            let probe = fm.temporaryDirectory.appendingPathComponent("\(short) (필기) 00000쪽.pdf")
+            if fm.createFile(atPath: probe.path, contents: nil) {
+                try? fm.removeItem(at: probe)
+                break
+            }
+            short.removeLast(min(10, short.count - 20))
+        }
+        return short
+    }
+
     static func export(pdfURL: URL, folder: URL, title: String, withMarks: Bool) -> URL? {
         guard let document = DocFile.open(pdfURL), document.pageCount > 0 else { return nil }
         let drawings = DrawingStore(folder: folder)
@@ -89,6 +105,7 @@ enum Exporter {
         var name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         for bad in ["/", ":", "\\"] { name = name.replacingOccurrences(of: bad, with: "-") }
         if name.isEmpty { name = "문서" }
+        name = fitting(name)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name) (필기).pdf")
         try? FileManager.default.removeItem(at: url)
 

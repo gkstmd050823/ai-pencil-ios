@@ -56,6 +56,8 @@ struct NavigatorSheet: View {
     @State private var hits: [SearchHit] = []
     @State private var searchedFor = ""
     @State private var outline: [OutlineEntry] = []
+    /// The pages have changed since the table of contents was read.
+    @State private var outlineStale = false
     /// Draws the small pictures of the pages, from a copy of the document of its own.
     @State private var thumbnails: ThumbnailSource?
     @FocusState private var typing: Bool
@@ -109,20 +111,21 @@ struct NavigatorSheet: View {
             // The pages are others now: their pictures are drawn from the document as it is.
             thumbnails = controller.pdfURL.map { ThumbnailSource(url: $0) }
             picked = []
+            // (What was found and the table of contents say where things were.)
+            hits = []
+            searchedFor = ""
+            outlineStale = true
         }
         .onChange(of: tab) {
             selecting = false
             picked = []
+            if outlineStale { readOutline() }
         }
         .onAppear {
             if thumbnails == nil, let url = controller.pdfURL {
                 thumbnails = ThumbnailSource(url: url)
             }
-            if let document = controller.document, let root = document.outlineRoot, outline.isEmpty {
-                var list: [OutlineEntry] = []
-                Self.flatten(root, level: 0, document: document, into: &list)
-                outline = list
-            }
+            if outline.isEmpty { readOutline() }
             if tab == .search, !query.isEmpty { find() }
         }
     }
@@ -132,10 +135,20 @@ struct NavigatorSheet: View {
         dismiss()
     }
 
+    private func readOutline() {
+        guard let document = controller.document else { return }
+        var list: [OutlineEntry] = []
+        if let root = document.outlineRoot { Self.flatten(root, level: 0, document: document, into: &list) }
+        outline = list
+        outlineStale = false
+    }
+
     private static func flatten(_ node: PDFOutline, level: Int, document: PDFDocument, into list: inout [OutlineEntry]) {
         for index in 0..<node.numberOfChildren {
             guard let child = node.child(at: index) else { continue }
-            let page = child.destination?.page.map { document.index(for: $0) }
+            // (A line can lead to a page that is not in the document any more; its number is then no page's.)
+            let place = child.destination?.page.map { document.index(for: $0) }
+            let page = place.flatMap { (0..<document.pageCount).contains($0) ? $0 : nil }
             list.append(OutlineEntry(level: level, label: child.label ?? "", page: page))
             if level < 6 { flatten(child, level: level + 1, document: document, into: &list) }
         }

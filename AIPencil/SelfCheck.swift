@@ -19,6 +19,7 @@ enum SelfCheck {
         shapes()
         dashes()
         words()
+        files()
         DebugLog.write("check: done")
     }
 
@@ -68,6 +69,43 @@ enum SelfCheck {
         let bare = try? JSONEncoder().encode(question)
         let earlier = bare.flatMap { try? JSONDecoder().decode(Question.self, from: $0) }
         note("a question saved without it is still read", earlier != nil && earlier?.askedWith == nil)
+
+        // The lines of a stream end at a line feed only, and not at what else counts as the end of a line.
+        let streamed = "data: a\u{2028}b\u{85}c\r\n\ndata: d"
+        var reader = Claude.StreamLines()
+        var read: [String] = []
+        for byte in streamed.utf8 {
+            if let line = reader.take(byte) { read.append(line) }
+        }
+        read.append(reader.rest())
+        note("a stream is taken apart at its line feeds only", read == ["data: a\u{2028}b\u{85}c", "", "data: d"], "\(read.count) lines")
+    }
+
+    // MARK: files
+
+    private static func files() {
+        // A stream that gives itself as its own length is turned down, and not looked into without end.
+        let head = "%PDF-1.4\n"
+        let object = "1 0 obj\n<</Length 1 0 R>>\nstream\nx\nendstream\nendobj\n"
+        let table = "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<</Size 2>>\nstartxref\n"
+        let at = head.utf8.count + object.utf8.count
+        let file: [UInt8] = Array((head + object + table + String(at) + "\n%%EOF\n").utf8)
+        var said = "it was read"
+        file.withUnsafeBufferPointer { buffer in
+            do {
+                _ = try PDFReader(buffer).get(1)
+            } catch {
+                said = String(describing: error)
+            }
+        }
+        note("an object that needs itself is turned down", said == "object 1 is needed to read itself", said)
+
+        // A title too long for a file's name is cut; any other stays as it is.
+        let plain = "강의 노트 3주차"
+        note("a title that fits stays as it is", Exporter.fitting(plain) == plain)
+        let long = String(repeating: "가나다라마바사아자차", count: 40)
+        let cut = Exporter.fitting(long)
+        note("a title too long for a file's name is cut", cut.count < long.count && cut.count >= 20 && long.hasPrefix(cut), "\(cut.count) letters")
     }
 
     // MARK: dashes, dots and the brush

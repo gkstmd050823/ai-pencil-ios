@@ -266,6 +266,28 @@ enum Claude {
         return type == "thinking" || type == "redacted_thinking"
     }
 
+    /// Puts the bytes of a stream together into lines, which end at a line feed and nowhere else.
+    /// (Foundation's own lines also end at U+2028, U+2029 and U+0085, which may stand as they are inside
+    /// JSON: an event with one of them in its words came apart into two lines that were neither read.)
+    struct StreamLines {
+        private var line: [UInt8] = []
+
+        /// Takes one byte. Hands back the line it ended, if it ended one.
+        mutating func take(_ byte: UInt8) -> String? {
+            if byte == 0x0A { return rest() }
+            line.append(byte)
+            return nil
+        }
+
+        /// What has come since the last line ended.
+        mutating func rest() -> String {
+            if line.last == 0x0D { line.removeLast() }
+            let text = String(decoding: line, as: UTF8.self)
+            line.removeAll(keepingCapacity: true)
+            return text
+        }
+    }
+
     /// Sends the request and hands back the answer as it arrives. Stopping the loop that reads the
     /// stream closes the connection.
     static func stream(_ request: URLRequest) -> AsyncThrowingStream<ClaudeEvent, Error> {
@@ -286,7 +308,18 @@ enum Claude {
                     var started = false
                     // Each event's data is one line of JSON that names its own kind, so the "event:"
                     // lines and the blank lines between events are not needed.
-                    for try await line in bytes.lines {
+                    var lines = StreamLines()
+                    var reading = bytes.makeAsyncIterator()
+                    var ended = false
+                    while !ended {
+                        let line: String
+                        if let byte = try await reading.next() {
+                            guard let whole = lines.take(byte) else { continue }
+                            line = whole
+                        } else {
+                            ended = true
+                            line = lines.rest()
+                        }
                         guard line.hasPrefix("data:") else { continue }
                         let payload = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
                         guard let event = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else { continue }

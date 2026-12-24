@@ -51,6 +51,19 @@ final class MathTypesetter: NSObject, ObservableObject, WKNavigationDelegate {
         ready = true
     }
 
+    /// The system ended the process that typesets: its page is loaded again, and the formula is typeset
+    /// anew once it is ready.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ready = false
+        guard let folder = Bundle.main.url(forResource: "Web", withExtension: nil) else { return }
+        let view = webView
+        MainActor.assumeIsolated {
+            WebGuard.load(view) { web in
+                _ = web.loadFileURL(folder.appendingPathComponent("math.html"), allowingReadAccessTo: folder)
+            }
+        }
+    }
+
     /// Typesets [tex] in the preview. Hands back nil when the page is not ready or has no size yet.
     func render(_ tex: String, font: Double = MathTypesetter.previewFont, completion: @escaping (Layout?) -> Void) {
         let size = webView.bounds.size
