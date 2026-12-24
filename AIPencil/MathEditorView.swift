@@ -12,6 +12,7 @@ struct MathResult {
 final class MathTypesetter: NSObject, ObservableObject, WKNavigationDelegate {
     let webView: WKWebView
     @Published var ready = false
+    private var revival = WebRevival()
 
     /// CSS pixels of the formula's letters in the preview: large, because the picture is taken from the preview.
     static let previewFont = 40.0
@@ -55,7 +56,7 @@ final class MathTypesetter: NSObject, ObservableObject, WKNavigationDelegate {
     /// anew once it is ready.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         ready = false
-        guard let folder = Bundle.main.url(forResource: "Web", withExtension: nil) else { return }
+        guard revival.allowed(), let folder = Bundle.main.url(forResource: "Web", withExtension: nil) else { return }
         let view = webView
         MainActor.assumeIsolated {
             WebGuard.load(view) { web in
@@ -298,7 +299,7 @@ struct MathEditorView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(initial.isEmpty ? "넣기" : "바꾸기") { insert() }
-                        .disabled(layout?.ok != true || saving)
+                        .disabled(layout?.ok != true || saving || !typesetter.ready)
                 }
             }
         }
@@ -329,14 +330,18 @@ struct MathEditorView: View {
     }
 
     private func insert() {
-        guard let shown = layout, shown.ok, !saving else { return }
+        guard typesetter.ready, let shown = layout, shown.ok, !saving else { return }
         saving = true
         let latex = trimmed
         // The picture is taken of the preview, so the formula is first shown as large as the preview has
         // room for: made larger on the page later, it is still sharp.
         typesetter.render(put.shown(latex), font: MathTypesetter.previewFont * 5) { large in
-            let fine = (large?.ok == true) ? large : nil
-            take(fine ?? shown, latex: latex)
+            // (No word from the preview: its process has ended, and a picture of it would be an empty one.)
+            guard let large, typesetter.ready else {
+                saving = false
+                return
+            }
+            take(large.ok ? large : shown, latex: latex)
         }
     }
 

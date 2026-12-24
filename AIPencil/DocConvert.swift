@@ -223,16 +223,15 @@ struct Epub: Codable {
         let manager = FileManager.default
         try? manager.removeItem(at: root)
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
-        let base = root.standardizedFileURL.path
         // (A file made to burst when opened: so many parts, or parts that unfold to so much, that the
         // iPad's storage would fill. No book is like that.)
         guard zip.entries.count <= 20_000 else { throw ConvertError.unreadable }
         var total = 0
         for entry in zip.entries {
             if entry.name.hasSuffix("/") || entry.name.hasPrefix("/") { continue }
-            let target = root.appendingPathComponent(entry.name).standardizedFileURL
             // (Nothing is written outside the folder, whatever the file calls its parts.)
-            guard target.path.hasPrefix(base + "/") else { continue }
+            guard let own = WebFiles.inside(entry.name) else { continue }
+            let target = root.appendingPathComponent(own)
             guard let body = zip.read(entry) else { continue }
             total += body.count
             guard total <= 1_500_000_000 else {
@@ -245,10 +244,10 @@ struct Epub: Codable {
         guard let container = try? Data(contentsOf: root.appendingPathComponent("META-INF/container.xml")),
               let packagePath = tags(of: container).rootfile else { throw ConvertError.unreadable }
         // (Nothing is read from outside the folder either, wherever the book says its list of parts is.)
-        let packageURL = root.appendingPathComponent(packagePath).standardizedFileURL
-        guard packageURL.path.hasPrefix(base + "/"), let package = try? Data(contentsOf: packageURL) else { throw ConvertError.unreadable }
+        guard let packageName = WebFiles.inside(packagePath),
+              let package = try? Data(contentsOf: root.appendingPathComponent(packageName)) else { throw ConvertError.unreadable }
         let read = tags(of: package)
-        let folder = (packagePath as NSString).deletingLastPathComponent
+        let folder = (packageName as NSString).deletingLastPathComponent
         var chapters: [String] = []
         var names: [String] = []
         for id in read.spine {
@@ -256,9 +255,9 @@ struct Epub: Codable {
             if let mark = href.firstIndex(of: "#") { href = String(href[..<mark]) }
             let decoded = href.removingPercentEncoding ?? href
             let path = folder.isEmpty ? decoded : folder + "/" + decoded
-            let url = root.appendingPathComponent(path).standardizedFileURL
-            guard url.path.hasPrefix(base + "/"), manager.fileExists(atPath: url.path) else { continue }
-            let relative = String(url.path.dropFirst(base.count + 1))
+            guard let relative = WebFiles.inside(path) else { continue }
+            let url = root.appendingPathComponent(relative)
+            guard manager.fileExists(atPath: url.path) else { continue }
             if chapters.contains(relative) { continue }
             chapters.append(relative)
             names.append(heading(of: url) ?? "\(chapters.count)")
@@ -353,6 +352,24 @@ enum WebFiles {
         if path == base { return true }
         return path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
+
+    /// The way to a file from the folder it is kept in, with its "." and ".." worked out; nil for one that
+    /// leads out of the folder. Told by the name alone: asked of the disk (as a standardized address is),
+    /// "/private" is taken off a file that is there and left on one that is yet to be written, and the
+    /// two cannot be compared.
+    static func inside(_ name: String) -> String? {
+        var parts: [Substring] = []
+        for part in name.split(separator: "/") {
+            if part == "." { continue }
+            if part == ".." {
+                if parts.isEmpty { return nil }
+                parts.removeLast()
+                continue
+            }
+            parts.append(part)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
+    }
 }
 
 /// A web view that is not looked at: a file is shown in it, and what it shows is taken as PDF pages.
@@ -364,6 +381,9 @@ final class WebPages: NSObject, WKNavigationDelegate {
     private var turn = 0
     /// The folder the file on show was given to read from: no other file is gone to.
     private var given: URL?
+    /// The process that shows the web view's pages has been ended (for its memory, most often): what was on
+    /// show is gone, and no script of it answers any more.
+    private(set) var died = false
 
     init(size: CGSize, scripts: Bool, handler: HangulFiles? = nil) {
         let configuration = WKWebViewConfiguration()
@@ -399,6 +419,7 @@ final class WebPages: NSObject, WKNavigationDelegate {
         turn += 1
         let mine = turn
         given = access
+        died = false
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
             WebGuard.load(web) { [weak self] web in
@@ -418,6 +439,7 @@ final class WebPages: NSObject, WKNavigationDelegate {
         turn += 1
         let mine = turn
         given = nil
+        died = false
         let shown = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiting = continuation
             WebGuard.load(web) { [weak self] web in
@@ -451,6 +473,8 @@ final class WebPages: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        died = true
+        DebugLog.write("convert: the web view's process was ended")
         done(false)
     }
 
@@ -833,7 +857,7 @@ enum Converter {
         var waited = 0
         while waited < 900 {
             state = await pages.run("String(window.hwpState||'')")
-            if state.hasPrefix("done") || state.hasPrefix("error") { break }
+            if state.hasPrefix("done") || state.hasPrefix("error") || pages.died { break }
             if state.hasPrefix("working ") { progress?(String(state.dropFirst(8))) }
             await pages.pause(0.2)
             waited += 1
@@ -912,7 +936,14 @@ enum Converter {
         for chapter in book.chapters {
             number += 1
             progress?("\(number)/\(book.chapters.count)")
-            guard await pages.show(root.appendingPathComponent(chapter), access: root) else { continue }
+            let file = root.appendingPathComponent(chapter)
+            var shown = await pages.show(file, access: root)
+            // (Ended for its memory while it was at it: shown again, by a process that begins afresh.)
+            if !shown, pages.died { shown = await pages.show(file, access: root) }
+            guard shown else {
+                DebugLog.write("convert: chapter \(number) could not be shown and is left out")
+                continue
+            }
             _ = await pages.run(styling(bookStyle))
             await pages.settle()
             if way == .printed {

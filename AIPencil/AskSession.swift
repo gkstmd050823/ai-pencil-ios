@@ -341,6 +341,9 @@ final class AskSession: ObservableObject {
             var cut: String?
             if reply.stopReason == "max_tokens" {
                 cut = "답이 길어 중간에 끊겼어요. \"이어서\"라고 물어보면 계속돼요."
+            } else if reply.stopReason == "model_context_window_exceeded" {
+                // (Asked to go on, it would stop at the same place: the conversation has no more room.)
+                cut = "대화가 길어져 답이 중간에 끊겼어요. 새로 표시해서 물어봐 주세요."
             } else if reply.stopReason == "pause_turn" {
                 cut = "검색이 길어져 답을 끝내지 못했어요. 다시 물어봐 주세요."
             }

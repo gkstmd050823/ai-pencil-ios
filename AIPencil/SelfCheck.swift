@@ -84,6 +84,19 @@ enum SelfCheck {
     // MARK: files
 
     private static func files() {
+        // A web view that keeps being ended is loaded again three times in a minute, and no more.
+        var revival = WebRevival()
+        let soon: [Bool] = [revival.allowed(at: 0), revival.allowed(at: 1), revival.allowed(at: 2), revival.allowed(at: 3)]
+        let later: Bool = revival.allowed(at: 100)
+        note("a page that keeps being ended is not loaded without end", soon == [true, true, true, false] && later)
+
+        // The parts of a book are kept in its own folder, whatever they are called.
+        note("a part of a book stands where it is called", WebFiles.inside("OEBPS/text/1.xhtml") == "OEBPS/text/1.xhtml")
+        let settled: String? = WebFiles.inside("OEBPS/./text/../images//a.png")
+        note("a way there and back is worked out", settled == "OEBPS/images/a.png", settled ?? "none")
+        let above: [String?] = [WebFiles.inside("../a"), WebFiles.inside("OEBPS/../../a"), WebFiles.inside("OEBPS/.."), WebFiles.inside("")]
+        note("a part called outside the folder is left out", above.allSatisfy { $0 == nil })
+
         // A stream that gives itself as its own length is turned down, and not looked into without end.
         let head = "%PDF-1.4\n"
         let object = "1 0 obj\n<</Length 1 0 R>>\nstream\nx\nendstream\nendobj\n"

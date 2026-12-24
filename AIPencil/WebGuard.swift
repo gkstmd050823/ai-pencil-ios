@@ -1,5 +1,19 @@
 import WebKit
 
+/// Whether a web view whose process the system ended is to load its page again. WebKit gives up by itself on
+/// a page that keeps ending its process, but not where the app loads the page again of its own accord: one
+/// that needs more memory than there is would then be loaded and ended without end. Three times a minute.
+struct WebRevival {
+    private var times: [TimeInterval] = []
+
+    mutating func allowed(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        times.removeAll { now - $0 > 60 }
+        guard times.count < 3 else { return false }
+        times.append(now)
+        return true
+    }
+}
+
 /// Keeps the app's web views off the network.
 ///
 /// What they show is the app's own pages and files the user brought in: an answer of Claude's, a formula, a

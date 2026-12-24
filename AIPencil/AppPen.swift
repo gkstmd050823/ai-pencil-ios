@@ -747,7 +747,13 @@ final class PenGesture: UIGestureRecognizer {
             }
             return
         }
-        guard let touch = touches.first else { return }
+        let pencil = touches.first { $0.type == .pencil }
+        guard let touch = pencil ?? touches.first else { return }
+        if pencil == nil, touches.count > 1 {
+            // Two fingers that landed at the same moment: they too are scrolling or zooming.
+            state = .failed
+            return
+        }
         followed = touch
         origin = touch.location(in: view)
         since = touch.timestamp

@@ -86,8 +86,8 @@
   });
 
   // Code first so math inside code is left alone (and the address of a link, which may have a "$" in it),
-  // then display math, then inline math.
-  var TOKENS = /(```[\s\S]*?(?:```|$))|(`[^`\n]*`|\]\(<[^<>\n]*>\))|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|[^$\\\n])+?\$(?!\d))/g;
+  // then display math, then inline math (which does not run into the address of a link: "$5 [[1]](<...$...>)").
+  var TOKENS = /(```[\s\S]*?(?:```|$))|(`[^`\n]*`|\]\(<[^<>\n]*>\))|(\$\$[\s\S]+?\$\$)|(\\\[[\s\S]+?\\\])|(\\\([\s\S]+?\\\))|(\$(?!\s)(?:\\.|(?!\]\(<)[^$\\\n])+?\$(?!\d))/g;
 
   // An answer is laid out afresh each time more of it has arrived, and the formulas were the slow part
   // of that: each was set again every time, though it had not changed. What a formula came out as is kept.

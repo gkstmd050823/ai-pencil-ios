@@ -166,6 +166,9 @@ final class MathHand: NSObject, ObservableObject, PKCanvasViewDelegate {
                 let found = Self.latex(in: all)
                 if reason == "refusal" {
                     self.failure = ClaudeError(message: "Claude가 이 손글씨는 읽지 않겠다고 했어요. 다시 써서 시도해 주세요.")
+                } else if reason == "max_tokens" {
+                    // (Cut off: half a formula is not handed on as if it were the whole.)
+                    self.failure = ClaudeError(message: "수식이 길어 끝까지 읽지 못했어요. 나눠 써서 다시 시도해 주세요.")
                 } else if found.isEmpty || found == Self.nothing {
                     self.failure = ClaudeError(message: "수식을 알아보지 못했어요. 조금 더 크고 또렷하게 써서 다시 시도해 주세요.")
                 } else {

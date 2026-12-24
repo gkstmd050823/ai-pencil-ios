@@ -44,10 +44,18 @@ struct ExplainWeb: UIViewRepresentable {
         private var ready = false
         private var waiting: ExplainPage?
         private var shown: ExplainPage?
+        private var revival = WebRevival()
+        /// The page kept being ended, and is not loaded again until there is something else to show.
+        private var gaveUp = false
 
         func show(_ page: ExplainPage) {
             guard ready else {
+                let another = waiting?.question != page.question
                 waiting = page
+                if gaveUp, another, let webView {
+                    gaveUp = false
+                    load(webView)
+                }
                 return
             }
             guard page != shown else { return }
@@ -80,9 +88,13 @@ struct ExplainWeb: UIViewRepresentable {
             ready = false
             if waiting == nil { waiting = shown }
             shown = nil
-            DebugLog.write("web: the panel's web view was ended by the system; its page is loaded again")
+            gaveUp = !revival.allowed()
+            DebugLog.write("web: the panel's web view was ended by the system; its page is " + (gaveUp ? "NOT loaded again" : "loaded again"))
+            if !gaveUp { load(webView) }
+        }
+
+        private func load(_ view: WKWebView) {
             guard let folder = Bundle.main.url(forResource: "Web", withExtension: nil) else { return }
-            let view = webView
             MainActor.assumeIsolated {
                 WebGuard.load(view) { web in
                     _ = web.loadFileURL(folder.appendingPathComponent("explain.html"), allowingReadAccessTo: folder)

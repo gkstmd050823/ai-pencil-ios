@@ -121,6 +121,11 @@ struct NavigatorSheet: View {
             picked = []
             if outlineStale { readOutline() }
         }
+        .onChange(of: controller.pageCount) {
+            // (The table of contents was already on show when the pages changed: it is read again once the
+            // document has been opened afresh, which is when the number of its pages is known.)
+            if outlineStale, tab == .outline { readOutline() }
+        }
         .onAppear {
             if thumbnails == nil, let url = controller.pdfURL {
                 thumbnails = ThumbnailSource(url: url)

@@ -202,11 +202,14 @@ struct LibraryView: View {
                     ready.append(url)
                     continue
                 }
+                var borrowed: URL?
                 do {
                     let copy = try await Task.detached(priority: .userInitiated) { try Converter.borrow(url) }.value
+                    borrowed = copy
                     let made = try await Converter.convert(copy, kind: kind, name: url.deletingPathExtension().lastPathComponent)
                     ready.append(made.pdf)
                 } catch {
+                    if let borrowed { try? FileManager.default.removeItem(at: borrowed.deletingLastPathComponent()) }
                     errorText = error.localizedDescription
                 }
             }

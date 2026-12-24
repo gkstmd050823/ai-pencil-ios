@@ -146,6 +146,7 @@ private struct EpubPage: UIViewRepresentable {
         var styled = 0
         /// The chapter the web view was last told to show.
         var asked: URL?
+        private var revival = WebRevival()
 
         init(_ parent: EpubPage) {
             self.parent = parent
@@ -168,7 +169,7 @@ private struct EpubPage: UIViewRepresentable {
 
         /// The system ended the process that draws the chapter: the chapter is loaded again.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard let file = asked else { return }
+            guard let file = asked, revival.allowed() else { return }
             let access = parent.root
             let view = webView
             MainActor.assumeIsolated {

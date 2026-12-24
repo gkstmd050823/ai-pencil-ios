@@ -217,7 +217,8 @@ final class PictureSource {
 
 /// Numbers the requests for a page's picture, so that a picture which comes back late, for a request that
 /// has since been replaced, can be told and dropped. Read from the drawing queue as well as the main one.
-final class Ticket {
+/// (Safe to share between threads, though the compiler cannot see it: the number is only touched under the lock.)
+final class Ticket: @unchecked Sendable {
     private let lock = NSLock()
     private var number = 0
 
@@ -1259,6 +1260,7 @@ struct PDFInkView: UIViewRepresentable {
         coordinator.turner.letGo()
         coordinator.saveAll()
         coordinator.stopWatching()
+        coordinator.leaveUndo()
         Diagnostics.shared.step("document closed")
     }
 
@@ -1397,7 +1399,19 @@ struct PDFInkView: UIViewRepresentable {
         }
 
         /// Every canvas shares the undo history of the window it is in.
-        var undoManager: UndoManager? { pdfView?.undoManager }
+        var undoManager: UndoManager? {
+            let found = pdfView?.undoManager
+            if let found { undoKept = found }
+            return found
+        }
+        /// That history, for when the page view has left its window.
+        private weak var undoKept: UndoManager?
+
+        /// The page view is gone: its steps are taken out of the window's undo history, which outlives it
+        /// (and does not keep what its steps are to be done on).
+        func leaveUndo() {
+            (undoManager ?? undoKept)?.removeAllActions(withTarget: self)
+        }
 
         /// What the canvas tells of in the next few seconds may be a change PencilKit made.
         func expectNews(for seconds: CFTimeInterval = 2.5) {
@@ -2067,9 +2081,9 @@ struct PDFInkView: UIViewRepresentable {
         /// on the page it changes (nil: anywhere). [live] says the change is on show already, as a shape
         /// of its own, and the picture of the handwriting may catch up when the hand rests.
         private func setDrawing(_ new: PKDrawing, on canvas: PageCanvas, undoingTo old: PKDrawing, dirty: CGRect? = nil, live: Bool = false) {
-            undoManager?.registerUndo(withTarget: self) { [weak canvas] me in
-                guard let canvas else { return }
-                me.setDrawing(old, on: canvas, undoingTo: new, dirty: dirty)
+            let page = canvas.pageIndex
+            undoManager?.registerUndo(withTarget: self) { me in
+                me.stepBack(to: old, from: new, page: page, dirty: dirty)
             }
             // Noted first: the canvas tells of the change it is about to be given, and is told it is known.
             record(new, on: canvas, own: true, dirty: dirty)
@@ -2081,6 +2095,24 @@ struct PDFInkView: UIViewRepresentable {
                 }
                 askInk(for: overlay)
             }
+        }
+
+        /// A step of the undo history on page [page]: its handwriting becomes [old] again. The page may have
+        /// been scrolled out of view since the step was made. It has another canvas then, or none, and with
+        /// none its handwriting is changed where it is kept.
+        private func stepBack(to old: PKDrawing, from new: PKDrawing, page: Int, dirty: CGRect?) {
+            guard !retired else { return }
+            if let canvas = overlay(forPage: page)?.canvas {
+                setDrawing(old, on: canvas, undoingTo: new, dirty: dirty)
+                return
+            }
+            undoManager?.registerUndo(withTarget: self) { me in
+                me.stepBack(to: new, from: old, page: page, dirty: dirty)
+            }
+            latest[page] = old
+            unsaved.insert(page)
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(saveSoon), object: nil)
+            perform(#selector(saveSoon), with: nil, afterDelay: 0.8)
         }
 
         /// How many times its own size a page is shown, measured off the screen: how far apart two places
@@ -3126,10 +3158,9 @@ struct PDFInkView: UIViewRepresentable {
             let canvas = overlay.canvas
             overlay.showEraser(at: nil, radius: 0, fineness: 1)
             if let work = rubbed, work.strokes.count != work.count {
-                let before = work.before, after = canvas.ink, dirty = work.dirty
-                undoManager?.registerUndo(withTarget: self) { [weak canvas] me in
-                    guard let canvas else { return }
-                    me.setDrawing(before, on: canvas, undoingTo: after, dirty: dirty)
+                let before = work.before, after = canvas.ink, dirty = work.dirty, page = canvas.pageIndex
+                undoManager?.registerUndo(withTarget: self) { me in
+                    me.stepBack(to: before, from: after, page: page, dirty: dirty)
                 }
                 DebugLog.write("eraser: \(work.count - work.strokes.count) \(choice.eraserHighlighterOnly ? "highlighter lines" : "lines") rubbed out, \(work.strokes.count) lines left on the page")
             } else if let work = rubbed {

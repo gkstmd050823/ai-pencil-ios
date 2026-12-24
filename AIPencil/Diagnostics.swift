@@ -446,7 +446,10 @@ enum Feel {
 /// Draws the small pictures of a document's pages on a queue of its own, from a copy of the document that
 /// nothing else touches. (PDFKit's objects are not made to be shared between threads; the pages on show
 /// belong to the main thread.)
-final class ThumbnailSource {
+///
+/// Handed from thread to thread, which is safe though the compiler cannot see it: [document] is touched on
+/// [queue] alone, [made] may be used from any thread, and the rest never changes.
+final class ThumbnailSource: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.aipencil.thumbnails", qos: .userInitiated)
     private let url: URL
     private var document: PDFDocument?
@@ -458,7 +461,7 @@ final class ThumbnailSource {
 
     /// The picture of a page, or nil if [stillWanted] says no by the time its turn comes (the page was
     /// scrolled out of the grid while it waited).
-    func picture(of index: Int, size: CGSize, stillWanted: @escaping () -> Bool) async -> UIImage? {
+    func picture(of index: Int, size: CGSize, stillWanted: @escaping @Sendable () -> Bool) async -> UIImage? {
         if let kept = made.object(forKey: NSNumber(value: index)) { return kept }
         return await withCheckedContinuation { continuation in
             queue.async {

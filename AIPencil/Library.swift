@@ -530,6 +530,7 @@ final class Library: ObservableObject {
             docs[at].pageCount = before + 1
             save()
         }
+        if index < 0 { dropCover(of: doc.id) }
     }
 
     /// Puts the pages of the PDFs at [sources] into [doc] after its page [index] (as shown, counted from
@@ -658,7 +659,11 @@ final class Library: ObservableObject {
         let back = await Task.detached(priority: .userInitiated) {
             PageEdits.restore(pages: removal.pages, before: removal.countBefore, pdfURL: url, folder: directory)
         }.value
-        guard back else { return false }
+        guard back else {
+            // (Nothing was changed, and what was kept is still there: it can be asked for again.)
+            if self.removal == nil, FileManager.default.fileExists(atPath: PageEdits.stash(in: directory).path) { self.removal = removal }
+            return false
+        }
         if let at = docs.firstIndex(where: { $0.id == removal.doc }) {
             docs[at].pageCount = removal.countBefore
             save()

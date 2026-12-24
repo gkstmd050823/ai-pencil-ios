@@ -388,6 +388,14 @@ struct ReaderView: View {
         )
     }
 
+    /// The settings of the tool in hand.
+    private var toolOptions: some View {
+        ToolOptions(choice: $choice, darkPaper: showsDark) {
+            showingOptions = false
+            controller.clearPage()
+        }
+    }
+
     private var menu: some View {
         Menu {
             Menu {
@@ -559,13 +567,16 @@ struct ReaderView: View {
                         Color.black.opacity(0.001)
                             .contentShape(Rectangle())
                             .onTapGesture { showingOptions = false }
-                        ToolOptions(choice: $choice, darkPaper: showsDark) {
-                            showingOptions = false
-                            controller.clearPage()
+                        // (Scrolled where the pages have less room than the card is tall, as beside the
+                        // explanation on a small iPad: its colours, at the foot of it, could not be reached.)
+                        ViewThatFits(in: .vertical) {
+                            toolOptions
+                            ScrollView { toolOptions }
+                                .frame(width: 380)
                         }
                         // (Beside the bar: under it at the top, over it at the bottom.)
                         .padding(.top, toolBarLow ? 0 : 66)
-                        .padding(.bottom, toolBarLow ? 110 : 0)
+                        .padding(.bottom, toolBarLow ? 110 : 12)
                     }
                 }
             }

@@ -14,6 +14,8 @@ final class Translator: ObservableObject {
     @Published private(set) var failure: ClaudeError?
     /// Whether the words were longer than is sent in one go, and so cut.
     @Published private(set) var cut = false
+    /// Whether the translation ran into the most an answer may be, and so stops before its end.
+    @Published private(set) var unfinished = false
     private var task: Task<Void, Never>?
     /// What has been translated while this document is open, by the language and the words: asked for
     /// again, it is shown at once.
@@ -33,7 +35,8 @@ final class Translator: ObservableObject {
         let picked = fenced(text)
         return [
             "model": model,
-            "max_tokens": 4000,
+            // (Room for a translation of [limit] characters into any language: some take several tokens a letter.)
+            "max_tokens": 16000,
             "stream": true,
             // (This model thinks before it answers unless told not to; a translation should start at once.)
             "thinking": ["type": "disabled"],
@@ -54,6 +57,7 @@ final class Translator: ObservableObject {
         source = text
         asked = language
         cut = text.count < whole.count
+        unfinished = false
         failure = nil
         let key = language + "\n" + text
         if let done = known[key] {
@@ -71,7 +75,9 @@ final class Translator: ObservableObject {
                 }
                 let request = try Claude.request(key: apiKey, model: Self.model, body: Self.body(text, language: language))
                 var all = ""
+                var reason: String?
                 for try await event in Claude.stream(request) {
+                    if case .done(let reply) = event { reason = reply.stopReason }
                     guard case .text(let words) = event else { continue }
                     all += words
                     guard let self, !Task.isCancelled, self.source == text else { return }
@@ -79,8 +85,15 @@ final class Translator: ObservableObject {
                 }
                 guard let self, !Task.isCancelled, self.source == text else { return }
                 self.working = false
-                if all.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if reason == "refusal" {
+                    // (Perhaps after some words of it: those are not the translation.)
+                    self.result = ""
+                    self.failure = ClaudeError(message: "이 글은 번역하지 않았어요. 다른 부분을 골라 보세요.")
+                } else if all.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.failure = ClaudeError(message: "번역이 비어 있어요. 다시 시도해 주세요.")
+                } else if reason == "max_tokens" {
+                    // (Shown as far as it goes, and not kept as if it were the whole.)
+                    self.unfinished = true
                 } else {
                     self.known[key] = all
                 }
@@ -104,6 +117,7 @@ final class Translator: ObservableObject {
         source = nil
         result = ""
         working = false
+        unfinished = false
         failure = nil
     }
 }
@@ -169,6 +183,11 @@ struct TranslationCard: View {
             }
             if translator.cut {
                 Text("길어서 앞의 \(Translator.limit)자만 번역했어요.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if translator.unfinished {
+                Text("번역이 길어 끝까지 하지 못했어요. 나눠서 골라 주세요.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
